@@ -272,6 +272,7 @@ bash fc-smoke.sh                     # once: downloads Firecracker, a guest kern
 sudo apt install squashfs-tools bubblewrap   # once
 modelsentry behave --setup           # once: builds the guest OS image
 modelsentry behave model.gguf --json behave.json
+modelsentry behave finetune.gguf --baseline base.gguf   # say which findings the changes introduced
 ```
 
 The static scan runs first, and a model rated UNSAFE is not run. The battery uses random canaries,
