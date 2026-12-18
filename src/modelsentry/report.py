@@ -13,6 +13,7 @@ import shlex
 from .core import CHECKS, SEV_RANK, TOOL, VERDICT_TEXT, VERSION, fmt_size, safe
 from .engine import FORMAT_NAMES
 from .fmt_gguf import TPL
+from .schema import SCHEMA_VERSION, export_finding, export_findings
 
 LIMITS = [
     "Static analysis only. The tool never loads a model, so it cannot see behaviour trained into the weights "
@@ -111,6 +112,8 @@ def to_dict(scan) -> dict:
         } for r in scan.files],
         "ignored": [{"path": p, "reason": why} for p, why in scan.ignored],
         "limits": LIMITS,
+        "schema_version": SCHEMA_VERSION,
+        "findings": export_findings(scan),  # flat list in the stable v1 schema (schemas/finding-v1.json)
     }
 
 
@@ -301,11 +304,15 @@ def render_sarif(scan) -> dict:
         except ValueError:
             uri = r.path
         for f in r.findings:
+            v1 = export_finding(r, f, {"deep": scan.deep, "strict": scan.strict})
             results.append({
                 "ruleId": f.check, "level": level[f.severity],
                 "message": {"text": f"{f.title}. {f.detail}".strip()},
                 "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
-                "properties": {"severity": f.severity, "location": f.location, "recommendation": f.recommendation},
+                "partialFingerprints": {"modelsentryFindingId/v1": v1["id"]},
+                "properties": {"severity": f.severity, "location": f.location, "recommendation": f.recommendation,
+                               "status": v1["status"], "confidence": v1["confidence"]["score"],
+                               "category": v1["category"], "sha256": r.sha256 or None},
             })
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",

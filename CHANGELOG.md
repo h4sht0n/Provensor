@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+- **Findings schema v1.** Every JSON report now has `schema_version` and a flat `findings` list in a
+  stable, engine-neutral shape: a finding ID that is the same for the same content on any machine,
+  engine, rule, category, severity, status (`confirmed`, `suspected`, `heuristic`, `informational`),
+  confidence, evidence, the artifact and its SHA-256, remediation and what produced it. The JSON
+  Schema ships as `modelsentry/schemas/finding-v1.json`. The per-file `findings` stay as they were.
+- SARIF results carry the finding ID as a partial fingerprint, plus status, confidence and category,
+  so code-scanning dashboards track a finding across runs.
+
 ### Security
 - Pickle imports are rated by what they can do, not by the library they come from. Callables in
   torch, transformers, numpy and pathlib that run code, load native libraries or write files (for

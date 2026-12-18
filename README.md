@@ -262,6 +262,22 @@ The overall result of a scan is the worst verdict of any file in it.
 Findings carry a severity: `critical` and `high` produce `UNSAFE`; `medium` and `low` produce
 `REVIEW`; `info` is a note that does not change the verdict.
 
+## Machine-readable findings
+
+The JSON report has a top-level `findings` list in schema version 1
+([`src/modelsentry/schemas/finding-v1.json`](src/modelsentry/schemas/finding-v1.json)). Build
+integrations on that list rather than on the per-file data. Each finding has an `id` that stays the
+same for the same file content on any machine, and a `status` that says how certain the indicator is:
+
+| Status | Meaning |
+| --- | --- |
+| `confirmed` | A deterministic check found the structure, at high or critical severity. |
+| `suspected` | A deterministic check found it, but its security impact is uncertain. |
+| `heuristic` | A pattern or statistical check matched. It can be wrong in either direction. |
+| `informational` | Context, not a problem. |
+
+A status describes the evidence, never the publisher's intent.
+
 ## What is checked
 
 Files are recognised by their content, not their name.
