@@ -295,18 +295,21 @@ def _size(path: str) -> int:
 
 
 def _test_hook(path: str) -> None:
-    """Test suite only: MODELSENTRY_TEST_HOOK=NAME:ACTION makes the worker that analyses a file called
+    """Test suite only: MODELSENTRY_TEST_HOOK=NAME:ACTION[,NAME:ACTION] makes the worker that analyses a file called
     NAME hang, allocate memory or die, so the containment of real parser failures can be tested."""
-    spec = os.environ.get("MODELSENTRY_TEST_HOOK", "")
-    name, _, action = spec.partition(":")
-    if not spec or os.path.basename(path) != name:
-        return
-    if action == "hang":
-        time.sleep(3600)
-    elif action == "alloc":
-        bytearray(8 << 30)
-    elif action == "crash":
-        os._exit(70)
+    for spec in os.environ.get("MODELSENTRY_TEST_HOOK", "").split(","):
+        name, _, action = spec.partition(":")
+        if not spec or os.path.basename(path) != name:
+            continue
+        if action == "hang":
+            time.sleep(3600)
+        elif action == "slow":
+            time.sleep(1.5)
+        elif action == "alloc":
+            bytearray(8 << 30)
+        elif action == "crash":
+            time.sleep(0.5)  # let the other workers get going, so the crash hits files in progress
+            os._exit(70)
 
 
 def _scan_target(slot: int, t: dict, opts: Options, emit) -> FileReport:
@@ -396,22 +399,28 @@ MAX_ATTEMPTS = 2  # a file that was being analysed when its worker died twice is
 
 def _parallel(items: list, opts: Options, jobs: int, sink) -> list:
     """Analyses `items` in worker processes. With `opts.isolate`, a worker that exceeds a file's time
-    budget is killed and that file reported as ERROR; the pool is rebuilt for the files still to do."""
+    budget is killed and that file reported as ERROR. When a worker dies, the pool is rebuilt; if more
+    than one file was in progress, those files are re-run one at a time, so only the file that kills
+    its worker is charged and reported, never a file that happened to be scanned beside it."""
     ctx = multiprocessing.get_context("spawn")  # the same behaviour on Linux, macOS and Windows
     results: list = [None] * len(items)
     attempts = [0] * len(items)
     mem = opts.max_memory if opts.isolate else 0
-    todo = list(range(len(items)))
-    stalls = 0
-    while todo:
+    suspects: list = []  # files that were in progress when a worker died, not yet cleared
+    while True:
+        todo = [i for i in range(len(items)) if results[i] is None]
+        if not todo:
+            return results
+        solo = bool(suspects)
+        batch = suspects[:1] if solo else todo
         q = ctx.Queue()
-        ex = ProcessPoolExecutor(max_workers=max(1, min(jobs, len(todo))), mp_context=ctx,
+        ex = ProcessPoolExecutor(max_workers=1 if solo else max(1, min(jobs, len(batch))), mp_context=ctx,
                                  initializer=_init_worker, initargs=(q, mem))
         running: dict = {}
         killed = False
-        broken: set = set()
+        broken: list = []
         try:
-            futures = {ex.submit(_worker, i, items[i], opts): i for i in todo}
+            futures = {ex.submit(_worker, i, items[i], opts): i for i in batch}
             pending = set(futures)
             while pending:
                 done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
@@ -423,7 +432,7 @@ def _parallel(items: list, opts: Options, jobs: int, sink) -> list:
                     try:
                         rep = fu.result()
                     except BrokenProcessPool:
-                        broken.add(i)
+                        broken.append(i)
                         continue
                     except Exception as exc:  # a worker that dies must not turn into a missing file
                         rep = _failed(items[i], exc)
@@ -447,24 +456,21 @@ def _parallel(items: list, opts: Options, jobs: int, sink) -> list:
             ex.shutdown(wait=False, cancel_futures=True)
             raise
         ex.shutdown(wait=True)
-        # Files whose worker died with them were in `running`. When the scanner itself killed a worker
-        # for a timeout, the others lost their worker through no fault of their own and are not charged.
-        if not killed:
-            for i in broken:
-                if i in running:
-                    attempts[i] += 1
-                    if attempts[i] >= MAX_ATTEMPTS:
-                        results[i] = _failed(items[i], BrokenProcessPool())
-                        sink.finish(i, results[i].verdict)
-        left = [i for i in todo if results[i] is None]
-        stalls = stalls + 1 if len(left) == len(todo) else 0
-        if stalls >= 3:  # workers cannot even start: report every remaining file instead of looping
-            for i in left:
-                results[i] = _failed(items[i], BrokenProcessPool())
-                sink.finish(i, results[i].verdict)
-            left = []
-        todo = left
-    return results
+        if broken and not killed:
+            # A timeout kill breaks the pool too; then nobody else is at fault and nothing is charged.
+            if solo:
+                culprits = batch
+            else:
+                culprits = sorted(i for i in broken if i in running) or sorted(broken)
+                if len(culprits) > 1:  # cannot tell which file killed the worker: isolate them
+                    suspects.extend(i for i in culprits if i not in suspects)
+                    culprits = []
+            for i in culprits:
+                attempts[i] += 1
+                if attempts[i] >= MAX_ATTEMPTS:
+                    results[i] = _failed(items[i], BrokenProcessPool())
+                    sink.finish(i, results[i].verdict)
+        suspects[:] = [i for i in suspects if results[i] is None]
 
 
 def _run(targets: list, opts: Options, shown: list, jobs: int = 1, sink=None, skipped=()) -> Scan:

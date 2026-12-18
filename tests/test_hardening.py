@@ -145,11 +145,14 @@ def test_a_memory_bomb_hits_the_heap_limit(tmp_path, monkeypatch):
 
 
 def test_a_crashing_worker_costs_one_file_not_the_scan(tmp_path, monkeypatch):
-    monkeypatch.setenv("MODELSENTRY_TEST_HOOK", "crash.gguf:crash")
+    # good.gguf is still being analysed when crash.gguf kills its worker, which breaks the whole pool.
+    monkeypatch.setenv("MODELSENTRY_TEST_HOOK", "crash.gguf:crash,good.gguf:slow")
     d = _folder(tmp_path, "crash.gguf")
-    scan = scan_paths([str(d)], ISOLATED, jobs=2)
+    fx.build_gguf(d / "other.gguf")
+    scan = scan_paths([str(d)], ISOLATED, jobs=3)
     files = _by_name(scan)
-    assert files["crash.gguf"].verdict == "ERROR" and files["good.gguf"].verdict == "PASS"
+    assert files["crash.gguf"].verdict == "ERROR"
+    assert files["good.gguf"].verdict == "PASS" and files["other.gguf"].verdict == "PASS"
 
 
 def test_isolated_and_in_process_scans_agree(tmp_path):
