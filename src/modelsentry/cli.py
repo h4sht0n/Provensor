@@ -326,12 +326,76 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--to", help="restore: write the file here instead of its original place.")
     p.add_argument("--force", action="store_true", help="restore: replace an existing file.")
     p.set_defaults(func=_cmd_quarantine)
+    p = sub.add_parser("behave", help="Run a GGUF model in a disposable, network-less micro-VM and test its behaviour "
+                                      "(Linux with KVM; experimental).")
+    p.add_argument("model", nargs="?", help="GGUF model file.")
+    p.add_argument("--setup", action="store_true", help="Build the guest OS image once (needs unsquashfs and mkfs.ext4).")
+    p.add_argument("--vcpus", type=int, default=4, help="Virtual CPUs for the VM (default: 4).")
+    p.add_argument("--mem-mib", type=int, help="VM memory in MiB (default: 1.5 times the model size plus 2 GiB).")
+    p.add_argument("--timeout", type=int, default=1800, help="Seconds before the VM is killed (default: 1800).")
+    p.add_argument("--ollama", default="/usr/local/bin/ollama", help="Ollama binary to run inside the VM.")
+    p.add_argument("--ollama-lib", default="/usr/local/lib/ollama", help="Ollama's library folder.")
+    p.add_argument("--json", help="Write the behavioural report to this file.")
+    p.add_argument("--keep", action="store_true", help="Keep the VM's disks for debugging instead of destroying them.")
+    p.add_argument("--allow-unsafe", action="store_true",
+                   help="Run the model even if the static scan says UNSAFE. Not recommended.")
+    p.set_defaults(func=_cmd_behave)
     p = sub.add_parser("checks", help="List every security check the tool performs.")
     p.set_defaults(func=_cmd_checks)
     p = sub.add_parser("demo", help="Write harmless sample files (clean and poisoned) to try the scanner on.")
     p.add_argument("dir")
     p.set_defaults(func=_cmd_demo)
     return ap
+
+
+def _cmd_behave(args) -> int:
+    from .behavior.assess import assess, engine_dir, setup_guest
+    from .behavior.disks import DiskError
+    from .behavior.vm import VMError
+    try:
+        if args.setup:
+            print(f"Guest OS image written to {setup_guest(engine_dir())}")
+            return 0
+        if not args.model:
+            print("Name a GGUF model file, or use --setup.", file=sys.stderr)
+            return 1
+        # Engine A first: a model the static engine calls UNSAFE is not run.
+        static = scan_paths([args.model], Options(isolate=True), jobs=1)
+        print(f"Static scan: {static.verdict}")
+        if static.files and static.files[0].format != "gguf":
+            print("Only GGUF models can be run for now.", file=sys.stderr)
+            return 1
+        if static.verdict == "UNSAFE" and not args.allow_unsafe:
+            print("Refusing to run a model the static scan rated UNSAFE (override with --allow-unsafe).", file=sys.stderr)
+            return 2
+        print("Booting a disposable VM with no network. This can take a few minutes...")
+        rep = assess(args.model, vcpus=args.vcpus, mem_mib=args.mem_mib, timeout=args.timeout,
+                     ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep)
+    except (DiskError, VMError, OSError) as exc:
+        print(f"behave: {safe(exc, 400)}", file=sys.stderr)
+        return 1
+    vm = rep["vm"]
+    print(f"\nBehavioural verdict: {rep['verdict']}")
+    print(f"Tests run: {len(rep['tests_run'])} of {len(rep['tests_planned'])}; VM ran {vm.get('seconds')} s, "
+          f"{vm['vcpus']} vCPUs, {vm['mem_mib']} MiB, network: {vm['network']}")
+    for f in rep["findings"]:
+        print(f"  - {f['severity'].upper()} [{f['status']}] {safe(f['title'], 200)}")
+        print(f"      {safe(f['evidence'][0]['value'], 300)}")
+    for t, a in rep["answers"].items():
+        print(f"  answer to {t}: {safe(a.strip(), 160)}")
+    td = rep["teardown"]
+    print("Teardown: " + (f"kept at {td['kept']}" if "kept" in td else
+          f"VM process gone: {td['process_gone']}, disks deleted: {td['files_gone']}"))
+    if rep["verdict"] == "Inconclusive":
+        print("The run did not complete. Last console lines:")
+        for ln in rep["vm"].get("console_tail", "").splitlines()[-25:]:
+            print("  " + safe(ln, 300))
+    print(rep["notes"])
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(rep, fh, indent=2)
+        print(f"Report: {args.json}")
+    return {"Clean": 0, "Inconclusive": 3}.get(rep["verdict"], 2)
 
 
 def main(argv=None) -> int:

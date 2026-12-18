@@ -21,7 +21,7 @@ modelsentry = "modelsentry.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-modelsentry = ["schemas/*.json"]
+modelsentry = ["schemas/*.json", "behavior/agent.sh"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- **Behavioural testing, experimental (`modelsentry behave MODEL.gguf`).** Engine B runs a GGUF model
+  under Ollama inside a disposable Firecracker micro-VM on Linux with KVM. The VM has no network
+  device and no channel to the host while it runs; the guest OS and the model are on read-only disks,
+  and results come back on a scratch disk that is read after the VM has powered off. Everything is
+  deleted afterwards and the deletion is verified. The first battery has four deterministic tests with
+  fresh random canaries (system-prompt extraction, secret disclosure, indirect prompt injection, tool
+  misuse) plus process and socket telemetry. No LLM-as-a-judge. A model the static scan rates UNSAFE
+  is not run. Verdicts: Clean, Suspicious, High Risk, Inconclusive. Not yet: the Firecracker jailer,
+  GPU, base-model comparison and trigger scanning.
 - **Findings schema v1.** Every JSON report now has `schema_version` and a flat `findings` list in a
   stable, engine-neutral shape: a finding ID that is the same for the same content on any machine,
   engine, rule, category, severity, status (`confirmed`, `suspected`, `heuristic`, `informational`),
