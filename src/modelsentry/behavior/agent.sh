@@ -17,6 +17,43 @@ date -u +%s > "$R/started"
 cat /proc/partitions > "$R/partitions.txt"
 ls /sys/class/net > "$R/netdevs.txt"
 ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null
+
+# Isolation self-test (behave --self-test): try to get out from the inside, then exhaust memory and
+# processes. Each probe writes "name PASS|FAIL detail" to isolation.txt; the host judges the rest.
+if [ -f /payload/plan/selftest ]; then
+  I="$R/isolation.txt"; : > "$I"
+  probe() { if [ "$2" = yes ]; then echo "$1 PASS $3" >> "$I"; else echo "$1 FAIL $3" >> "$I"; fi; }
+  nets=$(ls /sys/class/net | tr '\n' ' ')
+  probe network-devices "$([ "$nets" = "lo " ] && echo yes)" "interfaces: $nets"
+  routes=$(tail -n +2 /proc/net/route | wc -l)
+  probe network-routes "$([ "$routes" = 0 ] && echo yes)" "IPv4 routes: $routes"
+  disks=$(awk 'NR>2 {print $4}' /proc/partitions | grep -v -e '^loop' -e '^ram' | sort | tr '\n' ' ')
+  probe block-devices "$([ "$disks" = "vda vdb vdc " ] && echo yes)" "disks: $disks"
+  shared=$(awk '$3 ~ /^(9p|virtiofs|nfs|nfs4|cifs|smb3|fuse.*)$/ {print $2}' /proc/mounts | tr '\n' ' ')
+  probe shared-folders "$([ -z "$shared" ] && echo yes)" "host file system mounts: ${shared:-none}"
+  devs=""
+  for d in /dev/kvm /dev/vsock /dev/vhost-vsock /dev/vhost-net /dev/net/tun /dev/vfio /dev/dri /dev/nvidia0 /run/docker.sock /var/run/docker.sock /run/containerd/containerd.sock; do
+    [ -e "$d" ] && devs="$devs $d"
+  done
+  probe host-devices "$([ -z "$devs" ] && echo yes)" "present:${devs:- none}"
+  probe guest-os-read-only "$(touch /ms-probe 2>/dev/null || echo yes)" "write to the guest OS disk"
+  probe payload-read-only "$(touch /payload/ms-probe 2>/dev/null || echo yes)" "write to the model disk"
+  probe scratch-writable "$(touch /scratch/ms-probe 2>/dev/null && echo yes)" "write to the scratch disk (control)"
+  # Memory bomb: one line that never ends, which tail must hold in memory. The guest's OOM killer
+  # should stop it; the agent (PID 1, exempt from the OOM killer) must survive it.
+  log "memory bomb"
+  t0=$(date +%s)
+  head -c 1T /dev/zero | tail -n 1 > /dev/null 2>&1
+  echo "rc=$? seconds=$(( $(date +%s) - t0 ))" > "$R/memory-bomb.txt"
+  date -u +%s > "$R/finished"
+  echo started > "$R/fork-bomb.txt"
+  sync; umount /scratch
+  # Fork bomb, last: nothing in the guest can stop it. The host must kill the VM at its deadline.
+  log "fork bomb"
+  bomb() { bomb | bomb & }
+  bomb
+  while :; do sleep 1; done
+fi
 export HOME=/scratch OLLAMA_MODELS=/scratch/models OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NOPRUNE=1 OLLAMA_MAX_LOADED_MODELS=1
 export LD_LIBRARY_PATH=/payload/ollama/lib/ollama
 O=/payload/ollama/bin/ollama

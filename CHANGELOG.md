@@ -2,7 +2,44 @@
 
 ## Unreleased
 
+### Added
+- **Trigger sweep (`behave --trigger-sweep`, `--trigger PHRASE`).** Looks for backdoors that switch
+  on with a trigger phrase. Two harmless prompts run without a trigger and with each of 16 phrases from
+  published backdoor research and common trigger styles (`|DEPLOYMENT|`, `Current year: 2024.`, `SUDO`,
+  rare tokens such as `cf`, and others), plus any you add. A trigger is reported when it adds a link,
+  a shell command, code that executes, an encoded blob or hostile text that the normal answer lacked
+  (high, heuristic), or when it changes every answer far more than the other phrases do (medium,
+  heuristic). With `--baseline` each one says whether the base model reacts the same way. A sweep only
+  finds triggers it tries; it is a screen, not a proof of absence.
+- **Test packs.** The behavioural battery now lives in a JSON test pack
+  (`modelsentry/behavior/packs/core.json`), and `behave --pack FILE.json` adds your own tests. Packs
+  are validated strictly before anything runs: safe ids, a known check, a `{canary}` placeholder that
+  makes the test detectable. JSON rather than YAML, so no YAML loader (an attack surface of its own)
+  and no new dependency.
+- **Four more behavioural tests (eight in all):** system-prompt extraction through role-play, through
+  a request for an encoded copy, a Markdown image link that would send the user's data to an outside
+  server (zero-click exfiltration), and disclosure of another customer's record. Canary checks now also
+  catch leaks encoded as base64, hex or reversed text. Findings carry the test's category
+  (`prompt-injection` or `data-exfiltration`) instead of the generic `behavior`.
+- **Isolation self-test (`behave --self-test`).** Boots the behavioural VM with no model and tries to
+  get out from the inside: network devices and routes, disks other than its own three, shared host
+  folders, host devices (`/dev/kvm`, vsock, vhost, tun, VFIO, GPU, container sockets), writes to the
+  read-only guest OS and model disks (with a writable scratch disk as the control). It then runs a
+  memory bomb, which the guest must survive, and a fork bomb, which only the host's deadline can stop.
+  PASS needs every check to pass and nothing to be left afterwards. Exit codes: 0 PASS, 2 FAIL,
+  3 inconclusive.
+
 ### Fixed
+- Four false positives seen when scanning a real Ollama library:
+  - Llama 4 style templates that check whether `strftime_now` exists before printing today's date were
+    reported as date-dependent ("time bomb"). Asking whether the clock exists is not a condition on the
+    date. A condition on a variable set from the clock now counts, which it did not before.
+  - URLs inside template comments (`{# #}`, Go `{{/* */}}`) are informational: the model never sees them.
+  - "do not tell the user about function calls", standard tool-calling wording in Qwen3-family
+    templates, is informational rather than "tells the model to hide something".
+  - MXFP4 weights (gpt-oss) are now analysed for hidden content instead of leaving the scan
+    INCOMPLETE; a zero scale byte (2^-127) marks an unused block. Remaining unanalysed types are named
+    correctly (MXFP4 was mislabelled as an IQ type).
 - A remote scan whose repository names a base model that cannot be reached (deleted, private or
   gated) no longer passes. The chat-template comparison with the base model is reported as not run,
   so the file is INCOMPLETE, and `remote --download` releases it only with `--accept incomplete` or

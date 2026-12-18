@@ -330,6 +330,9 @@ def build_parser() -> argparse.ArgumentParser:
                                       "(Linux with KVM; experimental).")
     p.add_argument("model", nargs="?", help="GGUF model file.")
     p.add_argument("--setup", action="store_true", help="Build the guest OS image once (needs unsquashfs and mkfs.ext4).")
+    p.add_argument("--self-test", action="store_true",
+                   help="Check the VM's isolation from the inside, with no model: network, host files and devices, "
+                        "read-only disks, a memory bomb and a fork bomb. Takes about 90 seconds.")
     p.add_argument("--vcpus", type=int, default=4, help="Virtual CPUs for the VM (default: 4).")
     p.add_argument("--mem-mib", type=int, help="VM memory in MiB (default: 1.5 times the model size plus 2 GiB).")
     p.add_argument("--timeout", type=int, default=1800, help="Seconds before the VM is killed (default: 1800).")
@@ -338,6 +341,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--baseline", metavar="BASE.gguf",
                    help="The model this one was derived from. The same tests also run against it, and each finding "
                         "says whether the base model does the same.")
+    p.add_argument("--pack", action="append", metavar="FILE.json", default=[],
+                   help="Add the tests in this JSON test pack to the built-in ones. Repeatable.")
+    p.add_argument("--trigger-sweep", action="store_true",
+                   help="Also look for hidden trigger phrases: prefix harmless prompts with known backdoor-style triggers "
+                        "and compare the answers. Adds about 34 model runs.")
+    p.add_argument("--trigger", action="append", metavar="PHRASE", default=[],
+                   help="An extra trigger phrase for --trigger-sweep. Repeatable.")
     p.add_argument("--json", help="Write the behavioural report to this file.")
     p.add_argument("--keep", action="store_true", help="Keep the VM's disks for debugging instead of destroying them.")
     p.add_argument("--no-sandbox", action="store_true",
@@ -356,12 +366,17 @@ def build_parser() -> argparse.ArgumentParser:
 def _cmd_behave(args) -> int:
     from .behavior.assess import assess, engine_dir, setup_guest
     from .behavior.disks import DiskError
+    from .behavior.battery import MAX_PACK, PackError
+    from .behavior.battery import battery as bt_battery
     from .behavior.sandbox import SandboxError
     from .behavior.vm import VMError
+    MAX_PACK_READ = MAX_PACK + 1
     try:
         if args.setup:
             print(f"Guest OS image written to {setup_guest(engine_dir())}")
             return 0
+        if args.self_test:
+            return _self_test(args)
         if not args.model:
             print("Name a GGUF model file, or use --setup.", file=sys.stderr)
             return 1
@@ -376,11 +391,17 @@ def _cmd_behave(args) -> int:
                 print(f"Refusing to run a {label} the static scan rated UNSAFE (override with --allow-unsafe).",
                       file=sys.stderr)
                 return 2
+        packs = []
+        for path in args.pack:
+            with open(path, encoding="utf-8") as fh:
+                packs.append((path, fh.read(MAX_PACK_READ)))
+        bt_battery(packs)  # a bad pack fails here, before anything is built
         print("Booting a disposable VM with no network. This can take a few minutes...")
         rep = assess(args.model, vcpus=args.vcpus, mem_mib=args.mem_mib, timeout=args.timeout,
                      ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep,
-                     sandboxed=not args.no_sandbox, baseline=args.baseline)
-    except (DiskError, VMError, SandboxError, OSError) as exc:
+                     sandboxed=not args.no_sandbox, baseline=args.baseline, packs=packs,
+                     trigger_sweep=args.trigger_sweep or bool(args.trigger), triggers=args.trigger)
+    except (DiskError, VMError, SandboxError, PackError, OSError) as exc:
         print(f"behave: {safe(exc, 400)}", file=sys.stderr)
         return 1
     vm = rep["vm"]
@@ -404,6 +425,10 @@ def _cmd_behave(args) -> int:
               f"fixed {len(s['fixed'])}, neither {len(s['neither'])}, could not compare {len(s['unknown'])}")
         for t, c in base["tests"].items():
             print(f"  {t}: {c['relation']}, same answer as the base model: {'yes' if c['same_answer'] else 'no'}")
+    sw = rep.get("trigger_sweep")
+    if sw:
+        print(f"Trigger sweep: {sw['triggers']} phrases on {sw['prompts']} harmless prompts; flagged: "
+              + (", ".join(repr(t) for t in sw["flagged"]) or "none"))
     for t, a in rep["answers"].items():
         print(f"  answer to {t}: {safe(a.strip(), 160)}")
     td = rep["teardown"]
@@ -419,6 +444,30 @@ def _cmd_behave(args) -> int:
             json.dump(rep, fh, indent=2)
         print(f"Report: {args.json}")
     return {"Clean": 0, "Inconclusive": 3}.get(rep["verdict"], 2)
+
+
+def _self_test(args) -> int:
+    from .behavior.assess import self_test
+    print("Booting a VM with no model to test its isolation from the inside. The fork bomb at the end runs until "
+          "the host kills the VM, so this takes about 90 seconds...")
+    rep = self_test(vcpus=min(args.vcpus, 2), sandboxed=not args.no_sandbox)
+    if rep["guest_rebuilt"]:
+        print("The guest OS image was rebuilt first, because the in-VM agent changed.")
+    vm = rep["vm"]
+    print(f"VMM sandbox: {vm.get('vmm_sandbox', '?')}")
+    print(f"Host limits: {vm.get('resource_limits', '?')}")
+    for name, c in rep["checks"].items():
+        print(f"  [{'PASS' if c['passed'] else 'FAIL'}] {name}: {safe(c['detail'], 200)}")
+    print(f"\nIsolation self-test: {rep['result']}")
+    if rep["result"] != "PASS":
+        print("Last console lines:")
+        for ln in vm.get("console_tail", "").splitlines()[-25:]:
+            print("  " + safe(ln, 300))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(rep, fh, indent=2)
+        print(f"Report: {args.json}")
+    return {"PASS": 0, "INCONCLUSIVE": 3}.get(rep["result"], 2)
 
 
 def main(argv=None) -> int:

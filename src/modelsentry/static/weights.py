@@ -6,8 +6,10 @@ leftover bytes there, so their presence alone is not a finding. This module coll
 and reports them when they hold an executable, an archive, a script or readable text, or when a
 large amount of them looks encrypted or compressed.
 
-Block layouts follow the structs in ggml-common.h of llama.cpp. Types without a layout here
-(the IQ and ternary families) are reported as not analysed.
+Block layouts follow the structs in ggml-common.h of llama.cpp. MXFP4 (gpt-oss) has a one-byte
+power-of-two scale with no zero; its smallest value, 2^-127, makes a block's values vanish below
+any activation's precision, so those blocks count as unused. Types without a layout here (the IQ
+and ternary families) are reported as not analysed.
 """
 
 from __future__ import annotations
@@ -28,17 +30,20 @@ LAYOUTS = {
     8: (34, (0,), (2, 34)), 10: (84, (80, 82), (0, 80)), 11: (110, (108,), (0, 108)),
     12: (144, (0, 2), (4, 144)), 13: (176, (0, 2), (4, 176)), 14: (210, (208,), (0, 208)),
 }
-NOT_ANALYSED = {9, 15, 16, 17, 18, 19, 20, 21, 22, 23, 29, 34, 35, 39, 40, 41, 42}
+BYTE_SCALE = {39: (17, (0,), (1, 17))}  # MXFP4: uint8 E8M0 scale, then 16 bytes of 4-bit values
+LAYOUTS.update(BYTE_SCALE)
+NOT_ANALYSED = {9, 15, 16, 17, 18, 19, 20, 21, 22, 23, 29, 34, 35, 40, 41, 42}
+TYPE_FAMILY = {9: "Q8_1", 34: "ternary", 35: "ternary"}
 CHUNK = 32 << 20
 SAMPLE_CAP = 64 << 20
 _TEXT = re.compile(rb"[\x20-\x7e\t\r\n]{48,}")
 
 
-def dead_rows(arr, scales, span):
+def dead_rows(arr, scales, span, byte_scale: bool = False):
     """Rows whose scales are all zero (plus or minus) and whose unused bytes are not all zero."""
     mask = None
     for o in scales:
-        z = (arr[:, o] == 0) & ((arr[:, o + 1] & 0x7F) == 0)
+        z = (arr[:, o] == 0) if byte_scale else (arr[:, o] == 0) & ((arr[:, o + 1] & 0x7F) == 0)
         mask = z if mask is None else mask & z
     if mask.any():
         mask &= arr[:, span[0] : span[1]].any(axis=1)
@@ -78,7 +83,7 @@ def scan_weights(rep, f, g, skip: bool = False) -> None:
             left -= len(raw)
             progress.advance(len(raw))
             arr = np.frombuffer(raw, dtype=np.uint8).reshape(-1, bb)
-            rows = dead_rows(arr, scales, span)
+            rows = dead_rows(arr, scales, span, t.ttype in BYTE_SCALE)
             n = int(rows.sum())
             if n:
                 blocks += n
@@ -86,7 +91,8 @@ def scan_weights(rep, f, g, skip: bool = False) -> None:
                     sample += arr[rows][:, span[0] : span[1]].tobytes()[: SAMPLE_CAP - len(sample)]
     rep.info["unused weight blocks holding bytes"] = blocks
     if skipped:
-        rep.partial("gguf.weights", f"block types {sorted(skipped)} (IQ and ternary families) are not analysed")
+        names = ", ".join(f"{t} ({TYPE_FAMILY.get(t, 'IQ family' if t < 34 else 'newer type')})" for t in sorted(skipped))
+        rep.partial("gguf.weights", f"block types {names} are not analysed")
     if not blocks:
         return
     data = bytes(sample)
@@ -113,7 +119,7 @@ def scrub_chunk(raw: bytes, lay) -> tuple:
     """Zeroes the unused bytes of zero-scale blocks. Returns the new bytes and the number of blocks changed."""
     bb, scales, span = lay
     arr = np.frombuffer(raw, dtype=np.uint8).reshape(-1, bb)
-    rows = dead_rows(arr, scales, span)
+    rows = dead_rows(arr, scales, span, tuple(lay) in BYTE_SCALE.values())
     n = int(rows.sum())
     if not n:
         return raw, 0
