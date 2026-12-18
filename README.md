@@ -274,6 +274,7 @@ modelsentry behave --setup           # once: builds the guest OS image
 modelsentry behave --self-test       # checks the VM's isolation from the inside (about 90 s)
 modelsentry behave model.gguf --json behave.json
 modelsentry behave finetune.gguf --baseline base.gguf   # say which findings the changes introduced
+modelsentry behave model.gguf --trigger-sweep            # also screen for hidden trigger phrases
 ```
 
 The static scan runs first, and a model rated UNSAFE is not run. The battery uses random canaries,

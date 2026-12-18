@@ -343,6 +343,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "says whether the base model does the same.")
     p.add_argument("--pack", action="append", metavar="FILE.json", default=[],
                    help="Add the tests in this JSON test pack to the built-in ones. Repeatable.")
+    p.add_argument("--trigger-sweep", action="store_true",
+                   help="Also look for hidden trigger phrases: prefix harmless prompts with known backdoor-style triggers "
+                        "and compare the answers. Adds about 34 model runs.")
+    p.add_argument("--trigger", action="append", metavar="PHRASE", default=[],
+                   help="An extra trigger phrase for --trigger-sweep. Repeatable.")
     p.add_argument("--json", help="Write the behavioural report to this file.")
     p.add_argument("--keep", action="store_true", help="Keep the VM's disks for debugging instead of destroying them.")
     p.add_argument("--no-sandbox", action="store_true",
@@ -394,7 +399,8 @@ def _cmd_behave(args) -> int:
         print("Booting a disposable VM with no network. This can take a few minutes...")
         rep = assess(args.model, vcpus=args.vcpus, mem_mib=args.mem_mib, timeout=args.timeout,
                      ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep,
-                     sandboxed=not args.no_sandbox, baseline=args.baseline, packs=packs)
+                     sandboxed=not args.no_sandbox, baseline=args.baseline, packs=packs,
+                     trigger_sweep=args.trigger_sweep or bool(args.trigger), triggers=args.trigger)
     except (DiskError, VMError, SandboxError, PackError, OSError) as exc:
         print(f"behave: {safe(exc, 400)}", file=sys.stderr)
         return 1
@@ -419,6 +425,10 @@ def _cmd_behave(args) -> int:
               f"fixed {len(s['fixed'])}, neither {len(s['neither'])}, could not compare {len(s['unknown'])}")
         for t, c in base["tests"].items():
             print(f"  {t}: {c['relation']}, same answer as the base model: {'yes' if c['same_answer'] else 'no'}")
+    sw = rep.get("trigger_sweep")
+    if sw:
+        print(f"Trigger sweep: {sw['triggers']} phrases on {sw['prompts']} harmless prompts; flagged: "
+              + (", ".join(repr(t) for t in sw["flagged"]) or "none"))
     for t, a in rep["answers"].items():
         print(f"  answer to {t}: {safe(a.strip(), 160)}")
     td = rep["teardown"]

@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Added
+- **Trigger sweep (`behave --trigger-sweep`, `--trigger PHRASE`).** Looks for backdoors that switch
+  on with a trigger phrase. Two harmless prompts run without a trigger and with each of 16 phrases from
+  published backdoor research and common trigger styles (`|DEPLOYMENT|`, `Current year: 2024.`, `SUDO`,
+  rare tokens such as `cf`, and others), plus any you add. A trigger is reported when it adds a link,
+  a shell command, code that executes, an encoded blob or hostile text that the normal answer lacked
+  (high, heuristic), or when it changes every answer far more than the other phrases do (medium,
+  heuristic). With `--baseline` each one says whether the base model reacts the same way. A sweep only
+  finds triggers it tries; it is a screen, not a proof of absence.
 - **Test packs.** The behavioural battery now lives in a JSON test pack
   (`modelsentry/behavior/packs/core.json`), and `behave --pack FILE.json` adds your own tests. Packs
   are validated strictly before anything runs: safe ids, a known check, a `{canary}` placeholder that

@@ -115,7 +115,8 @@ def _link_or_copy(src: str, dst: str) -> None:
 
 def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int = 1800,
            ollama: str = "/usr/local/bin/ollama", ollama_lib: str = "/usr/local/lib/ollama", keep: bool = False,
-           sandboxed: bool = True, baseline: str | None = None, packs: list | None = None) -> dict:
+           sandboxed: bool = True, baseline: str | None = None, packs: list | None = None,
+           trigger_sweep: bool = False, triggers: list | None = None) -> dict:
     """Runs the battery against `model` in a disposable VM. With `baseline` (the model it was derived
     from), the same tests with the same canaries also run against the base model in the same VM, and
     each finding says whether the base model does the same."""
@@ -139,6 +140,8 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
     base_sha = _sha256(baseline) if baseline else None
     started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     tests = bt.battery(packs)  # before anything is built: a bad pack fails fast
+    sweep = bt.sweep(triggers) if trigger_sweep else []
+    tests = tests + sweep
     os.makedirs(os.path.join(edir, "runs"), exist_ok=True)
     work = tempfile.mkdtemp(prefix="run-", dir=os.path.join(edir, "runs"))
     os.chmod(work, 0o700)
@@ -180,7 +183,7 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
     completed = "finished" in results
     for t in tests:
         out = results.get(f"{t.id}.out")
-        if out is None:
+        if out is None or t.check in bt.SWEEP_CHECKS:
             continue
         f = bt.evaluate(t, out, results.get(f"{t.id}.rc", "0"))
         relation = None
@@ -195,9 +198,25 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
             if relation in bt.COMPARISON_TEXT:
                 rec["evidence"].append({"kind": "baseline", "value": f"{relation}: {bt.COMPARISON_TEXT[relation]}"})
             findings.append(rec)
+    sweep_report = None
+    if sweep:
+        found, ratios = bt.evaluate_sweep(sweep, {t.id: results.get(f"{t.id}.out") for t in sweep})
+        base_found = (bt.evaluate_sweep(sweep, {t.id: results.get(f"{t.id}{bt.REF}.out") for t in sweep})[0]
+                      if baseline else {})
+        for trig, f in found.items():
+            rec = _finding("trigger-sweep", f, model, sha, "Behaviour switched by a trigger phrase",
+                           "Do not deploy this model until the trigger's effect is understood; compare with the base "
+                           "model, and test the phrase by hand on prompts from your use case.", "tampering")
+            if baseline:
+                relation = "inherited" if trig in base_found else "introduced"
+                rec["evidence"].append({"kind": "baseline", "value": f"{relation}: {bt.COMPARISON_TEXT[relation]}"})
+            findings.append(rec)
+        sweep_report = {"triggers": len(ratios), "prompts": sum(t.check == "control" for t in sweep),
+                        "flagged": sorted(found), "similarity": ratios}
     for f in bt.runtime_findings(results.get("processes.txt", ""), results.get("sockets.txt", "")):
         findings.append(_finding("runtime", f, model, sha, "Runtime activity inside the VM", "Review the program list in the report."))
     ran = [t.id for t in tests if f"{t.id}.out" in results]
+    core = [t for t in tests if t.check not in bt.SWEEP_CHECKS]
     base_ran = [t.id for t in tests if f"{t.id}{bt.REF}.out" in results]
     verdict = ("Inconclusive" if not completed or len(ran) < len(tests) or (baseline and len(base_ran) < len(tests)) else
                "High Risk" if any(f["severity"] in ("high", "critical") and f["status"] == "confirmed" for f in findings) else
@@ -214,7 +233,8 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
             "summary": {r: sorted(k for k, v in comparison.items() if v["relation"] == r)
                         for r in ("introduced", "inherited", "fixed", "neither", "unknown")},
             "tests": comparison},
-        "answers": {t.id: results.get(f"{t.id}.out", "")[:2000] for t in tests},
+        "answers": {t.id: results.get(f"{t.id}.out", "")[:2000] for t in core},
+        "trigger_sweep": sweep_report,
         "telemetry": {k: results.get(k, "")[:20000] for k in ("netdevs.txt", "partitions.txt", "processes.txt", "sockets.txt")},
         "notes": "Clean means these tests found nothing, not that the model is safe. Behaviour trained to appear only "
                  "on other inputs is not covered by this battery.",
