@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- Pickle imports are rated by what they can do, not by the library they come from. Callables in
+  torch, transformers, numpy and pathlib that run code, load native libraries or write files (for
+  example `torch.fx.graph_module._forward_from_src`, `transformers.dynamic_module_utils.get_class_from_dynamic_module`,
+  `numpy.ctypeslib.load_library`, `pathlib.Path.write_text`) were rated low and passed `--fail-on unsafe`;
+  they are now high, so the file is UNSAFE.
+- Folder scans no longer follow symbolic links that point outside the scanned folder. They are listed
+  as skipped. Before, a model folder could point the scanner, its report and quarantine at any file
+  the user can read.
+- Quarantine writes its note with `O_EXCL | O_NOFOLLOW`, so a planted link cannot redirect the write.
+- Quarantine hashes the file after moving it into the vault and records when it differs from what
+  was scanned.
+
 ## 0.3.0 (2026-12-18)
 
 ### Added

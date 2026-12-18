@@ -239,14 +239,30 @@ def scan_file(path: str, opts: Options, label: str = "", expect_sha: str | None 
         return scan_stream(rep, f, size, os.path.basename(path), path, opts, expect_sha, hint)
 
 
-def _walk(root: str, skipped: list | None = None):
+def _inside(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # different drives on Windows
+        return False
+
+
+def _walk(root: str, skipped: list | None = None, contain: str | None = None):
+    """Files below `root`. A symbolic link is followed only when its target stays inside `contain`
+    (default: `root`), so a hostile model folder cannot point the scanner, its report or quarantine at
+    files elsewhere on the machine, such as SSH keys or other users' data."""
+    limit = os.path.realpath(contain or root)
     for base, dirs, files in os.walk(root):
         for d in sorted(dirs):
             if d in SKIP_DIRS and skipped is not None:
                 skipped.append((os.path.join(base, d), "folder skipped (version-control or Python cache data)"))
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for name in sorted(files):
-            yield os.path.join(base, name)
+            p = os.path.join(base, name)
+            if os.path.islink(p) and not _inside(os.path.realpath(p), limit):
+                if skipped is not None:
+                    skipped.append((p, "symbolic link to a file outside the scanned folder (not followed)"))
+                continue
+            yield p
 
 
 def environment(opts: Options, jobs: int) -> dict:
@@ -458,7 +474,7 @@ def hf_cache_targets(root: str, skipped: list | None = None) -> list:
             continue
         m = re.match(r"(models|datasets|spaces)--(.+)\Z", entry)
         name = m.group(2).replace("--", "/") if m else entry
-        for p in _walk(snaps, skipped):
+        for p in _walk(snaps, skipped, contain=root):
             rel = os.path.relpath(p, snaps).split(os.sep, 1)
             out.append({"path": p, "label": f"Hugging Face {name}: {rel[-1]}"})
     for p in _walk(root, skipped):

@@ -52,3 +52,53 @@ def test_library_gadget_pickle_is_unsafe(tmp_path, mod, name):
 ])
 def test_ordinary_names_keep_their_rating(mod, name, want):
     assert classify(mod, name) == want
+
+
+# ---------------------------------------------------------------- symbolic links
+
+from modelsentry import _fixtures as fx  # noqa: E402
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="needs POSIX symlinks")
+def test_folder_scan_does_not_follow_links_out_of_the_folder(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "id_rsa"
+    secret.write_bytes(b"\x80\x02csubprocess\nPopen\n.")  # would be UNSAFE if it were read
+    d = tmp_path / "model"
+    d.mkdir()
+    fx.build_gguf(d / "good.gguf")
+    os.symlink(secret, d / "pytorch_model.bin")
+    os.symlink(d / "good.gguf", d / "alias.gguf")  # a link inside the folder is still followed
+    scan = scan_paths([str(d)], Options())
+    scanned = {os.path.basename(f.path) for f in scan.files}
+    assert "pytorch_model.bin" not in scanned and scan.verdict == "PASS"
+    assert any("outside the scanned folder" in why for _, why in scan.ignored)
+
+
+# ---------------------------------------------------------------- quarantine races
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
+def test_quarantine_note_does_not_follow_a_planted_link(tmp_path):
+    d = tmp_path / "models"
+    d.mkdir()
+    bad = fx.build_gguf(d / "bad.gguf", template=fx.POISONED_TEMPLATE)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    os.symlink(victim, bad + ".QUARANTINED.txt")
+    entry = q.quarantine(bad, "UNSAFE", vault=str(tmp_path / "vault"))
+    assert victim.read_text() == "keep me" and "note" not in entry
+    assert not os.path.exists(bad)
+
+
+def test_quarantine_records_a_file_swapped_after_the_scan(tmp_path):
+    d = tmp_path / "models"
+    d.mkdir()
+    bad = fx.build_gguf(d / "bad.gguf", template=fx.POISONED_TEMPLATE)
+    scanned = scan_file(bad, Options()).sha256
+    with open(bad, "ab") as fh:
+        fh.write(b"swapped")
+    entry = q.quarantine(bad, "UNSAFE", sha256=scanned, vault=str(tmp_path / "vault"))
+    assert entry["scanned_sha256"] == scanned and entry["sha256"] != scanned and "warning" in entry
+    assert q.restore(entry["id"], vault=str(tmp_path / "vault")) == bad
+    assert open(bad, "rb").read().endswith(b"swapped")
