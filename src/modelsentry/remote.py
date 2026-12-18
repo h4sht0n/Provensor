@@ -24,8 +24,8 @@ from dataclasses import replace
 
 from . import progress
 from .core import VERDICT_RANK, FileReport, fmt_size, safe
-from .engine import MMAP_FORMATS, Options, Scan, detect, environment, scan_file, scan_stream
-from .templates import normalize_template
+from .static.engine import MMAP_FORMATS, Options, Scan, detect, environment, scan_file, scan_stream
+from .static.templates import normalize_template
 
 HF_BASE = "https://huggingface.co"
 REPO_RE = re.compile(r"[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}\Z")

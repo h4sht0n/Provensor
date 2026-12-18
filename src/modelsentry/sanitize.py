@@ -14,7 +14,7 @@ import struct
 import zipfile
 
 from .core import open_regular, safe
-from .fmt_gguf import TPL, GGUFError, parse_gguf
+from .static.fmt_gguf import TPL, GGUFError, parse_gguf
 
 ALIGN = 32
 CHUNK = 8 << 20
@@ -53,7 +53,7 @@ def _copy(src, start: int, length: int, out, hasher=None) -> None:
 
 
 def _copy_scrub(src, start: int, length: int, out, hasher, lay) -> int:
-    from .weights import scrub_chunk
+    from .static.weights import scrub_chunk
 
     src.seek(start)
     left, changed = length, 0
@@ -125,7 +125,7 @@ def sanitize_gguf(src: str, dst: str, template: str = "keep", new_template: str 
 
         layouts = {}
         if scrub:
-            from .weights import LAYOUTS, np
+            from .static.weights import LAYOUTS, np
             if np is None:
                 raise SanitizeError("--scrub-weights needs the numpy package")
             layouts = LAYOUTS

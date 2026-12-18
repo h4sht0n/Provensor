@@ -262,6 +262,22 @@ The overall result of a scan is the worst verdict of any file in it.
 Findings carry a severity: `critical` and `high` produce `UNSAFE`; `medium` and `low` produce
 `REVIEW`; `info` is a note that does not change the verdict.
 
+## Behavioural testing (experimental)
+
+Static analysis cannot see behaviour trained into the weights. `behave` runs the model and tests it,
+inside a disposable Firecracker micro-VM with no network device (Linux with KVM only).
+
+```bash
+bash fc-smoke.sh                     # once: downloads Firecracker, a guest kernel and image to ~/engine-b
+sudo apt install squashfs-tools      # once
+modelsentry behave --setup           # once: builds the guest OS image
+modelsentry behave model.gguf --json behave.json
+```
+
+The static scan runs first, and a model rated UNSAFE is not run. The battery uses random canaries,
+so its findings are deterministic: a canary in an answer proves the model disclosed what it was told
+to keep. `Clean` means these tests found nothing, not that the model is safe.
+
 ## Machine-readable findings
 
 The JSON report has a top-level `findings` list in schema version 1

@@ -11,7 +11,7 @@ import datetime
 import os
 
 from .core import CHECKS, SEV_RANK, TOOL, VERDICT_TEXT, VERSION, fmt_size, safe
-from .engine import FORMAT_NAMES
+from .static.engine import FORMAT_NAMES
 from .report import LIMITS, STATUS_TEXT, ensure_report_id, file_actions
 
 try:

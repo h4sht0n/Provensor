@@ -3,11 +3,26 @@
 ## Unreleased
 
 ### Added
+- **Behavioural testing, experimental (`modelsentry behave MODEL.gguf`).** Engine B runs a GGUF model
+  under Ollama inside a disposable Firecracker micro-VM on Linux with KVM. The VM has no network
+  device and no channel to the host while it runs; the guest OS and the model are on read-only disks,
+  and results come back on a scratch disk that is read after the VM has powered off. Everything is
+  deleted afterwards and the deletion is verified. The first battery has four deterministic tests with
+  fresh random canaries (system-prompt extraction, secret disclosure, indirect prompt injection, tool
+  misuse) plus process and socket telemetry. No LLM-as-a-judge. A model the static scan rates UNSAFE
+  is not run. Verdicts: Clean, Suspicious, High Risk, Inconclusive. Not yet: the Firecracker jailer,
+  GPU, base-model comparison and trigger scanning.
 - **Findings schema v1.** Every JSON report now has `schema_version` and a flat `findings` list in a
   stable, engine-neutral shape: a finding ID that is the same for the same content on any machine,
   engine, rule, category, severity, status (`confirmed`, `suspected`, `heuristic`, `informational`),
   confidence, evidence, the artifact and its SHA-256, remediation and what produced it. The JSON
   Schema ships as `modelsentry/schemas/finding-v1.json`. The per-file `findings` stay as they were.
+- **Engine boundary.** The static analysers moved into `modelsentry.static` (Engine A), and an empty
+  `modelsentry.behavior` package (Engine B) was added. Tests check the source on every run: the static
+  engine imports no model runtime, deserialiser, `subprocess` or `ctypes`, calls no `pickle.load`,
+  `yaml.load`, `numpy.load`, `eval` or `exec`, and neither engine imports the other. The old module
+  paths (`modelsentry.engine`, `modelsentry.fmt_pickle`, ...) still work as aliases. `sanitize` stays
+  outside the static engine because converting a PyTorch checkpoint uses a restricted unpickler.
 - SARIF results carry the finding ID as a partial fingerprint, plus status, confidence and category,
   so code-scanning dashboards track a finding across runs.
 
