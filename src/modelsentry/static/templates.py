@@ -387,6 +387,49 @@ def normalize_template(text: str) -> str:
     return text[:-1] if text.endswith("\n") else text
 
 
+def _skeleton(text: str):
+    """The template's syntax tree with every piece of literal text taken out, and that text in order.
+    Two templates with the same skeleton run the same logic; they differ only in the words they emit.
+    None when the template does not parse (or jinja2 is missing)."""
+    if jinja2 is None:
+        return None
+    try:
+        tree = jinja2.Environment(extensions=[jinja2.ext.loopcontrols, _GenerationTag]).parse(text)
+    except Exception:  # any parse failure: no claim of equivalence is made
+        return None
+    literals = []
+
+    def dump(n):
+        if isinstance(n, nodes.TemplateData) or (isinstance(n, nodes.Const) and isinstance(n.value, str)):
+            literals.append(n.data if isinstance(n, nodes.TemplateData) else n.value)
+            return type(n).__name__ + "(*)"
+        if isinstance(n, nodes.Node):
+            return type(n).__name__ + "(" + ",".join(f"{k}={dump(v)}" for k, v in n.iter_fields()) + ")"
+        if isinstance(n, list):
+            return "[" + ",".join(dump(x) for x in n) + "]"
+        return repr(n)
+
+    try:
+        return dump(tree), literals
+    except RecursionError:
+        return None
+
+
+def _unescape_braces(s: str) -> str:
+    return s.replace("{{", "{").replace("}}", "}")
+
+
+def baseline_difference(text: str, base: str) -> str:
+    """'braces' when the only change is literal text with doubled braces ({{ for {), 'text' when only
+    literal text changed and the logic is identical, 'logic' otherwise."""
+    a, b = _skeleton(normalize_template(text)), _skeleton(normalize_template(base))
+    if a is None or b is None or a[0] != b[0]:
+        return "logic"
+    if all(_unescape_braces(x) == _unescape_braces(y) for x, y in zip(a[1], b[1])):
+        return "braces"
+    return "text"
+
+
 def compare_baseline(rep, text: str, where: str, opts) -> None:
     """Exact comparison with the original model's template. Unlike pattern checks, this cannot be
     evaded by new wording: any change at all is reported."""
@@ -403,6 +446,18 @@ def compare_baseline(rep, text: str, where: str, opts) -> None:
     if len(text) < 200_000 and len(bases[0]) < 200_000:
         cut = lambda t: [ln[:300] for ln in normalize_template(t).replace("{%", "\n{%").split("\n")]
         diff = "\n".join(list(difflib.unified_diff(cut(bases[0]), cut(text), "original", "this file", lineterm="", n=0))[:16])
-    rep.add("template.baseline", "medium", "Chat template differs from the original model's",
-            f"Compared with {opts.base_label}. Converters copy the template unchanged, so every difference needs "
-            "an explanation.", diff, where)
+    kind = baseline_difference(text, bases[0])
+    if kind == "braces":
+        rep.add("template.baseline", "low", "Chat template differs from the original only in brace escaping",
+                f"Compared with {opts.base_label}. The logic is identical; some literal text has doubled braces ({{{{ "
+                "where the original has {), a known artefact of older conversions and template revisions. It changes "
+                "a few characters of the prompt the model sees, nothing it does.", diff, where)
+    elif kind == "text":
+        rep.add("template.baseline", "medium", "Chat template text differs from the original model's",
+                f"Compared with {opts.base_label}. The logic is identical, but the text the template writes into "
+                "the conversation changed. Read the differences: changed wording is how instructions are planted.",
+                diff, where)
+    else:
+        rep.add("template.baseline", "medium", "Chat template differs from the original model's",
+                f"Compared with {opts.base_label}. Converters copy the template unchanged, so every difference needs "
+                "an explanation.", diff, where)

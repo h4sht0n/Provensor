@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+- Template comparison with the base model now says what kind of difference it found. When the
+  template logic is identical and the only change is doubled braces in literal text (`{{` for `{`,
+  seen in Qwen2.5 GGUF files), the finding is low severity and explained. When only the wording
+  changed, the finding says so and stays medium. Any change to the logic is reported as before.
+
 ### Added
 - **Behavioural testing, experimental (`modelsentry behave MODEL.gguf`).** Engine B runs a GGUF model
   under Ollama inside a disposable Firecracker micro-VM on Linux with KVM. The VM has no network
