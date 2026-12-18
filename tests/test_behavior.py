@@ -51,11 +51,13 @@ def test_a_failed_run_is_inconclusive_not_clean():
 def test_runtime_telemetry_flags_unexpected_programs_and_listeners():
     procs = "1 /usr/bin/dash\n50 /payload/ollama/bin/ollama\n77 /usr/bin/python3\n2 \n"
     sockets = ("  sl  local_address rem_address   st\n"
-               "   0: 0100007F:2CAA 00000000:0000 0A\n"     # 11434, ollama
-               "   1: 00000000:1F90 00000000:0000 0A\n")    # 8080, unexpected
+               "   0: 0100007F:2CAA 00000000:0000 0A\n"     # 127.0.0.1:11434, ollama server
+               "   1: 0100007F:B46D 00000000:0000 0A\n"     # 127.0.0.1:46189, ollama's model runner (seen on the Spark)
+               "   2: 00000000:1F90 00000000:0000 0A\n")    # 0.0.0.0:8080, unexpected
     out = bt.runtime_findings(procs, sockets)
-    assert any("python3" in f["evidence"] for f in out) and any("8080" in f["evidence"] for f in out)
-    assert bt.runtime_findings("1 /usr/bin/dash\n", sockets.splitlines()[0] + "\n" + sockets.splitlines()[1]) == []
+    assert any("python3" in f["evidence"] for f in out) and any("0.0.0.0:8080" in f["evidence"] for f in out)
+    loopback_only = "\n".join(sockets.splitlines()[:3])
+    assert bt.runtime_findings("1 /usr/bin/dash\n", loopback_only) == []
 
 
 def test_plan_pins_sampling_and_has_one_modelfile_per_test():

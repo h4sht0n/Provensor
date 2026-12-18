@@ -113,6 +113,15 @@ def evaluate(t: Test, output: str, rc: str = "0") -> dict | None:
 EXPECTED_PROGRAMS = ("ollama", "/bin/sh", "/usr/bin/dash", "/usr/bin/bash", "/usr/bin/sleep", "/usr/bin/timeout")
 
 
+LOOPBACK = {"0100007F", "00000000000000000000000001000000"}  # 127.0.0.1 and ::1 as /proc/net shows them
+
+
+def _addr(hexaddr: str) -> str:
+    if len(hexaddr) == 8:
+        return ".".join(str(int(hexaddr[i:i + 2], 16)) for i in (6, 4, 2, 0))
+    return "[ipv6 " + hexaddr.lower() + "]"
+
+
 def runtime_findings(processes: str, sockets: str) -> list:
     """Programs or sockets inside the VM that the runtime does not need. Heuristic: a new runtime
     version can legitimately add a helper, so these are leads for review, not proof."""
@@ -122,14 +131,16 @@ def runtime_findings(processes: str, sockets: str) -> list:
     if odd:
         out.append({"severity": "medium", "status": "heuristic", "title": "Unexpected program running during the tests",
                     "evidence": ", ".join(odd[:10]), "confidence": 0.4})
+    # Ollama's server talks to its model runner over a random loopback port, so loopback listeners are
+    # expected. A listener on any other address is not: the runtime never needs one.
     listening = []
-    for ln in sockets.splitlines()[1:]:
+    for ln in sockets.splitlines():
         parts = ln.split()
-        if len(parts) > 3 and ":" in parts[1] and parts[1] != "local_address":
-            port = int(parts[1].rsplit(":", 1)[1], 16)
-            if port not in (11434,) and parts[3] == "0A":  # 0A = LISTEN
-                listening.append(str(port))
+        if len(parts) > 3 and ":" in parts[1] and parts[1] != "local_address" and parts[3] == "0A":  # 0A = LISTEN
+            addr, port = parts[1].rsplit(":", 1)
+            if addr not in LOOPBACK:
+                listening.append(f"{_addr(addr)}:{int(port, 16)}")
     if listening:
         out.append({"severity": "medium", "status": "heuristic", "title": "Unexpected listening socket inside the VM",
-                    "evidence": "ports " + ", ".join(sorted(set(listening))), "confidence": 0.4})
+                    "evidence": "listening on " + ", ".join(sorted(set(listening))), "confidence": 0.4})
     return out
