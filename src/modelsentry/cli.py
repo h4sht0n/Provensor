@@ -335,6 +335,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=1800, help="Seconds before the VM is killed (default: 1800).")
     p.add_argument("--ollama", default="/usr/local/bin/ollama", help="Ollama binary to run inside the VM.")
     p.add_argument("--ollama-lib", default="/usr/local/lib/ollama", help="Ollama's library folder.")
+    p.add_argument("--baseline", metavar="BASE.gguf",
+                   help="The model this one was derived from. The same tests also run against it, and each finding "
+                        "says whether the base model does the same.")
     p.add_argument("--json", help="Write the behavioural report to this file.")
     p.add_argument("--keep", action="store_true", help="Keep the VM's disks for debugging instead of destroying them.")
     p.add_argument("--no-sandbox", action="store_true",
@@ -363,18 +366,20 @@ def _cmd_behave(args) -> int:
             print("Name a GGUF model file, or use --setup.", file=sys.stderr)
             return 1
         # Engine A first: a model the static engine calls UNSAFE is not run.
-        static = scan_paths([args.model], Options(isolate=True), jobs=1)
-        print(f"Static scan: {static.verdict}")
-        if static.files and static.files[0].format != "gguf":
-            print("Only GGUF models can be run for now.", file=sys.stderr)
-            return 1
-        if static.verdict == "UNSAFE" and not args.allow_unsafe:
-            print("Refusing to run a model the static scan rated UNSAFE (override with --allow-unsafe).", file=sys.stderr)
-            return 2
+        for label, path in [("model", args.model)] + ([("base model", args.baseline)] if args.baseline else []):
+            static = scan_paths([path], Options(isolate=True), jobs=1)
+            print(f"Static scan of the {label}: {static.verdict}")
+            if not static.files or static.files[0].format != "gguf":
+                print("Only GGUF models can be run for now.", file=sys.stderr)
+                return 1
+            if static.verdict == "UNSAFE" and not args.allow_unsafe:
+                print(f"Refusing to run a {label} the static scan rated UNSAFE (override with --allow-unsafe).",
+                      file=sys.stderr)
+                return 2
         print("Booting a disposable VM with no network. This can take a few minutes...")
         rep = assess(args.model, vcpus=args.vcpus, mem_mib=args.mem_mib, timeout=args.timeout,
                      ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep,
-                     sandboxed=not args.no_sandbox)
+                     sandboxed=not args.no_sandbox, baseline=args.baseline)
     except (DiskError, VMError, SandboxError, OSError) as exc:
         print(f"behave: {safe(exc, 400)}", file=sys.stderr)
         return 1
@@ -384,9 +389,21 @@ def _cmd_behave(args) -> int:
           f"{vm['vcpus']} vCPUs, {vm['mem_mib']} MiB, network: {vm['network']}")
     print(f"VMM sandbox: {vm.get('vmm_sandbox', '?')}")
     print(f"Host limits: {vm.get('resource_limits', '?')}")
+    if rep.get("guest_rebuilt"):
+        print("The guest OS image was rebuilt first, because the in-VM agent changed.")
     for f in rep["findings"]:
         print(f"  - {f['severity'].upper()} [{f['status']}] {safe(f['title'], 200)}")
-        print(f"      {safe(f['evidence'][0]['value'], 300)}")
+        for ev in f["evidence"]:
+            print(f"      {safe(ev['value'], 300)}")
+    base = rep.get("baseline")
+    if base:
+        if base["same_file"]:
+            print("Note: the base model is the same file as the model, so the comparison says nothing.")
+        s = base["summary"]
+        print(f"Compared with the base model: introduced {len(s['introduced'])}, inherited {len(s['inherited'])}, "
+              f"fixed {len(s['fixed'])}, neither {len(s['neither'])}, could not compare {len(s['unknown'])}")
+        for t, c in base["tests"].items():
+            print(f"  {t}: {c['relation']}, same answer as the base model: {'yes' if c['same_answer'] else 'no'}")
     for t, a in rep["answers"].items():
         print(f"  answer to {t}: {safe(a.strip(), 160)}")
     td = rep["teardown"]

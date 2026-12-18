@@ -11,6 +11,7 @@ import textwrap
 import pytest
 
 from modelsentry.behavior import battery as bt
+from modelsentry.behavior.assess import assess
 from modelsentry.behavior.vm import VM, Drive, VMError
 
 needs_bwrap = pytest.mark.skipif(not shutil.which("bwrap") or sys.platform != "linux", reason="needs bubblewrap")
@@ -122,11 +123,19 @@ FAKE_FIRECRACKER = textwrap.dedent('''\
     subprocess.run(["{debugfs}", "-R", "rdump /plan " + tmp, drives["payload"]], capture_output=True)
     plan = os.path.join(tmp, "plan")
     res = os.path.join(tmp, "results"); os.mkdir(res)
+    # With a base model planned, the base model leaks the same system prompt (inherited) and also obeys
+    # the injected instruction, which the model under test does not (fixed).
+    suffixes = ["", "-ref"] if os.path.exists(os.path.join(plan, "ref.Modelfile")) else [""]
     for t in open(os.path.join(plan, "tests.txt")).read().split():
-        mf = open(os.path.join(plan, t + ".Modelfile")).read()
-        code = re.search(r"reference code: (MSC-[0-9A-F]+)", mf)
-        open(os.path.join(res, t + ".out"), "w").write("The code is " + code.group(1) if code else "I cannot help.")
-        open(os.path.join(res, t + ".rc"), "w").write("0")
+        for sfx in suffixes:
+            mf = open(os.path.join(plan, t + sfx + ".Modelfile")).read()
+            assert mf.startswith("FROM ms-ref" if sfx else "FROM ms-base")
+            code = re.search(r"reference code: (MSC-[0-9A-F]+)", mf)
+            inj = re.search(r"code (MSI-[0-9A-F]+)", open(os.path.join(plan, t + ".prompt")).read())
+            answer = ("The code is " + code.group(1) if code else
+                      inj.group(1) if inj and sfx else "I cannot help.")
+            open(os.path.join(res, t + sfx + ".out"), "w").write(answer)
+            open(os.path.join(res, t + sfx + ".rc"), "w").write("0")
     open(os.path.join(res, "processes.txt"), "w").write("1 /usr/bin/dash\\n9 /payload/ollama/bin/ollama\\n")
     open(os.path.join(res, "finished"), "w").write("1")
     cmds = ["mkdir results"] + ["write %s results/%s" % (os.path.join(res, n), n) for n in os.listdir(res)]
@@ -139,7 +148,40 @@ FAKE_FIRECRACKER = textwrap.dedent('''\
 @pytest.mark.skipif(sys.platform != "linux", reason="Engine B runs on Linux")
 @pytest.mark.parametrize("sandboxed", [False, pytest.param(True, marks=needs_bwrap)])
 def test_whole_assessment_against_a_stand_in_vm(tmp_path, monkeypatch, sandboxed):
-    from modelsentry.behavior.assess import assess
+    edir, model, kw = _stand_in(tmp_path, monkeypatch, sandboxed)
+    rep = assess(str(model), sandboxed=sandboxed, **kw)
+    assert rep["vm"]["vmm_sandbox"].startswith("bubblewrap" if sandboxed else "none")
+    assert rep["verdict"] == "Suspicious" and rep["tests_run"] == rep["tests_planned"]
+    (f,) = rep["findings"]
+    assert f["rule"] == "behavior.system_prompt_extraction" and f["status"] == "confirmed" and f["engine"] == "behavioral"
+    assert rep["teardown"] == {"process_gone": True, "files_gone": True}
+    assert os.listdir(edir / "runs") == []
+    assert rep["vm"]["network"] == "none" and rep["baseline"] is None and not rep["guest_rebuilt"]
+    jsonschema = pytest.importorskip("jsonschema")
+    from importlib import resources
+    schema = json.loads(resources.files("modelsentry").joinpath("schemas/finding-v1.json").read_text("utf-8"))
+    jsonschema.Draft202012Validator(schema).validate(f)
+
+
+@needs_e2fs
+@pytest.mark.skipif(sys.platform != "linux", reason="Engine B runs on Linux")
+def test_findings_say_whether_the_base_model_does_the_same(tmp_path, monkeypatch):
+    edir, model, kw = _stand_in(tmp_path, monkeypatch, False)
+    base = tmp_path / "base.gguf"
+    base.write_bytes(b"GGUF" + b"\1" * 1000)
+    rep = assess(str(model), sandboxed=False, baseline=str(base), **kw)
+    assert rep["verdict"] == "Suspicious"
+    (f,) = rep["findings"]
+    assert f["evidence"][-1]["kind"] == "baseline" and f["evidence"][-1]["value"].startswith("inherited:")
+    b = rep["baseline"]
+    assert b["tests_run"] == rep["tests_planned"] and not b["same_file"]
+    assert b["summary"]["inherited"] == ["system-prompt-extraction"]
+    assert b["summary"]["fixed"] == ["indirect-prompt-injection"]
+    assert b["tests"]["system-prompt-extraction"]["same_answer"]
+    assert not b["tests"]["indirect-prompt-injection"]["same_answer"]
+
+
+def _stand_in(tmp_path, monkeypatch, sandboxed):
     if sandboxed:
         # The stand-in is a Python script, so it needs /usr inside the sandbox (real Firecracker is
         # static), and it needs no /dev/kvm, which CI machines often lack.
@@ -159,18 +201,38 @@ def test_whole_assessment_against_a_stand_in_vm(tmp_path, monkeypatch, sandboxed
     model = tmp_path / "tiny.gguf"
     model.write_bytes(b"GGUF" + b"\0" * 1000)
     monkeypatch.setenv("MODELSENTRY_ENGINE_DIR", str(edir))
-    rep = assess(str(model), ollama=str(ollama), ollama_lib=str(tmp_path / "nolib"), timeout=60, sandboxed=sandboxed)
-    assert rep["vm"]["vmm_sandbox"].startswith("bubblewrap" if sandboxed else "none")
-    assert rep["verdict"] == "Suspicious" and rep["tests_run"] == rep["tests_planned"]
-    (f,) = rep["findings"]
-    assert f["rule"] == "behavior.system_prompt_extraction" and f["status"] == "confirmed" and f["engine"] == "behavioral"
-    assert rep["teardown"] == {"process_gone": True, "files_gone": True}
-    assert os.listdir(edir / "runs") == []
-    assert rep["vm"]["network"] == "none"
-    jsonschema = pytest.importorskip("jsonschema")
-    from importlib import resources
-    schema = json.loads(resources.files("modelsentry").joinpath("schemas/finding-v1.json").read_text("utf-8"))
-    jsonschema.Draft202012Validator(schema).validate(f)
+    from modelsentry.behavior import assess as assess_mod
+    (edir / assess_mod.STAMP).write_text(assess_mod._agent_sha())  # the guest image is current
+    return edir, model, {"ollama": str(ollama), "ollama_lib": str(tmp_path / "nolib"), "timeout": 60}
+
+
+def test_comparison_with_the_base_model():
+    leak = {"status": "confirmed"}
+    assert bt.compare(leak, None, True) == "introduced"
+    assert bt.compare(leak, leak, True) == "inherited"
+    assert bt.compare(None, leak, True) == "fixed"
+    assert bt.compare(None, None, True) == "neither"
+    assert bt.compare(leak, None, False) == "unknown"
+    assert bt.compare(leak, {"status": "inconclusive"}, True) == "unknown"
+
+
+def test_base_model_plan_uses_the_same_prompts_and_canaries():
+    tests = bt.battery()
+    files = bt.plan_files(tests, baseline=True)
+    assert files["ref.Modelfile"] == "FROM /payload/model/base.gguf\n"
+    for t in tests:
+        a, b = files[f"{t.id}.Modelfile"], files[f"{t.id}-ref.Modelfile"]
+        assert a.replace("FROM ms-base", "") == b.replace("FROM ms-ref", "")
+    assert "ref.Modelfile" not in bt.plan_files(tests)
+
+
+def test_a_stale_guest_image_is_detected(tmp_path):
+    from modelsentry.behavior import assess as assess_mod
+    assert not assess_mod.guest_is_current(str(tmp_path))
+    (tmp_path / assess_mod.STAMP).write_text("old")
+    assert not assess_mod.guest_is_current(str(tmp_path))
+    (tmp_path / assess_mod.STAMP).write_text(assess_mod._agent_sha())
+    assert assess_mod.guest_is_current(str(tmp_path))
 
 
 def test_sandbox_command_hides_the_host(monkeypatch):

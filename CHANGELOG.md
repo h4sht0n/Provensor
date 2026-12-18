@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+- **Behavioural comparison with the base model (`behave MODEL.gguf --baseline BASE.gguf`).** The same
+  tests, with the same canaries and pinned sampling, also run against the model this one was derived
+  from, in the same VM. Every finding then says whether the base model does the same (`inherited`) or
+  not (`introduced`), and the report lists, per test, the relation (introduced, inherited, fixed,
+  neither, unknown) and whether the two answers are identical. The base model is statically scanned
+  first and is not run if UNSAFE. Severities and the verdict are unchanged: an inherited leak is still
+  a leak when the model is deployed; the comparison says where it came from.
+- The guest OS image records which in-VM agent it was built with and is rebuilt automatically when the
+  agent changes, so `behave --setup` is not needed again after an upgrade.
+
 ### Security
 - **Behavioural testing: the host-side processes are sandboxed.** Firecracker now runs under
   bubblewrap in its own user, mount, PID, network, IPC and UTS namespaces. It sees only its binary,
@@ -27,7 +38,7 @@
   deleted afterwards and the deletion is verified. The first battery has four deterministic tests with
   fresh random canaries (system-prompt extraction, secret disclosure, indirect prompt injection, tool
   misuse) plus process and socket telemetry. No LLM-as-a-judge. A model the static scan rates UNSAFE
-  is not run. Verdicts: Clean, Suspicious, High Risk, Inconclusive. Not yet: GPU, base-model comparison and trigger scanning.
+  is not run. Verdicts: Clean, Suspicious, High Risk, Inconclusive. Not yet: GPU and trigger scanning.
 - **Findings schema v1.** Every JSON report now has `schema_version` and a flat `findings` list in a
   stable, engine-neutral shape: a finding ID that is the same for the same content on any machine,
   engine, rule, category, severity, status (`confirmed`, `suspected`, `heuristic`, `informational`),
