@@ -294,6 +294,8 @@ def scan_remote(repo: str, rev: str, opts: Options, hub: Hub, patterns=(), downl
                 meta["template compared with"] = label
             except HubError as exc:
                 meta["template comparison"] = f"failed: {exc}"
+                # A comparison that was due but could not run is a gap, not a pass.
+                opts = replace(opts, base_error=f"{safe(chosen, 120)}: {safe(exc, 200)}")
 
     target = f"hf://{repo}@{commit}"
     scan = Scan(started=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),

@@ -329,6 +329,8 @@ def scan_gguf(rep, f, size, path, opts) -> None:
         rep.declare("template.baseline")
         for k in live:
             compare_baseline(rep, k.value, k.key, opts)
+    elif opts.base_error and live:
+        rep.not_run("template.baseline", f"the original model's template could not be loaded ({opts.base_error})")
     elif opts.strict and live:
         rep.not_run("template.baseline", "no original template was supplied to compare with (--base or --base-template)")
     if opts.deep and not opts.remote:

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+- A remote scan whose repository names a base model that cannot be reached (deleted, private or
+  gated) no longer passes. The chat-template comparison with the base model is reported as not run,
+  so the file is INCOMPLETE, and `remote --download` releases it only with `--accept incomplete` or
+  `--accept review`. Before, the failure was only a line in the header and the file could still PASS.
+
 ### Added
 - **Behavioural comparison with the base model (`behave MODEL.gguf --baseline BASE.gguf`).** The same
   tests, with the same canaries and pinned sampling, also run against the model this one was derived
