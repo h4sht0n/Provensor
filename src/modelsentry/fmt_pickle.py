@@ -29,7 +29,7 @@ BUILTIN_EXEC = {"eval", "exec", "execfile", "compile", "open", "file", "__import
                 "globals", "locals", "vars", "input", "raw_input", "breakpoint", "apply", "exit", "quit", "help"}
 SAFE = {
     ("collections", "OrderedDict"), ("collections", "defaultdict"), ("collections", "deque"), ("collections", "Counter"),
-    ("copyreg", "_reconstructor"), ("copy_reg", "_reconstructor"), ("_codecs", "encode"),
+    ("copyreg", "_reconstructor"), ("copy_reg", "_reconstructor"), ("re", "_compile"), ("_codecs", "encode"),
     ("torch._utils", "_rebuild_tensor"), ("torch._utils", "_rebuild_tensor_v2"), ("torch._utils", "_rebuild_parameter"),
     ("torch._utils", "_rebuild_parameter_with_state"), ("torch._utils", "_rebuild_qtensor"),
     ("torch._utils", "_rebuild_sparse_tensor"), ("torch._utils", "_rebuild_device_tensor_from_numpy"),
@@ -63,10 +63,28 @@ LIB_PREFIX = ("torch", "torchvision", "torchaudio", "transformers", "sklearn", "
               "timm", "einops", "_codecs", "copyreg", "array", "numbers", "builtins", "__builtin__")
 
 
+# Words in a module or callable name that mark code execution, file access or remote code. Libraries
+# that are otherwise trusted (torch, transformers, numpy) contain functions like these, and a pickle can
+# call any of them, so a trusted library prefix never lowers the rating of such a name.
+GADGET_TOKENS = {"exec", "eval", "compile", "system", "popen", "spawn", "subprocess", "shell", "src", "source",
+                 "ctypes", "cdll", "ctypeslib", "codecache", "inductor", "download", "urlretrieve", "write",
+                 "remove", "unlink", "rmtree", "rename", "chmod", "run", "call", "invoke"}
+GADGET_PHRASES = ("load_library", "dynamic_module", "remote_code", "cpp_extension", "from_src")
+
+
+def _gadget_like(part: str) -> bool:
+    low = part.lower()
+    return any(t in GADGET_TOKENS for t in low.split("_")) or any(p in low for p in GADGET_PHRASES)
+
+
 def classify(mod: str, name: str) -> str:
-    """safe, low (library object), medium (unknown), high (gadget) or critical (code execution)."""
+    """safe, low (library class), medium (unknown or library function), high (gadget) or critical
+    (code execution). The rating is decided by what a name can do, not by the library it comes from:
+    only exact, reviewed names are safe, and a library prefix only ever applies to classes."""
     top = mod.split(".")[0]
     if (mod, name) in SAFE:
+        return "safe"
+    if mod == "torch._utils" and name.startswith("_rebuild_") and _IDENT.match(name) and "." not in name:
         return "safe"
     if mod == "torch" and (name.endswith("Storage") or name.endswith("Tensor") or name in ("Size", "device", "dtype")):
         return "safe"
@@ -80,8 +98,14 @@ def classify(mod: str, name: str) -> str:
         return "high"
     if not _IDENT.match(mod) or not _IDENT.match(name):
         return "high"
+    if "." in name:
+        # Protocol 4 resolves dotted names attribute by attribute, which reaches methods such as
+        # pathlib.Path.write_text that no tensor or plain object needs.
+        return "high"
+    if any(_gadget_like(part) for part in mod.split(".") + [name]):
+        return "high"
     if any(mod == p or mod.startswith(p + ".") for p in LIB_PREFIX):
-        return "low"
+        return "low" if name[:1].isupper() else "medium"
     return "medium"
 
 

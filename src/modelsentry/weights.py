@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 
+from . import progress
 from .core import entropy, exe_signatures
 
 try:
@@ -55,6 +56,9 @@ def scan_weights(rep, f, g, skip: bool = False) -> None:
     sample = bytearray()
     blocks = 0
     skipped: set = set()
+    work = sum(t.nbytes for t in g.tensors if t.ttype in LAYOUTS and t.nbytes and t.abs + t.nbytes <= g.size)
+    if work:
+        progress.phase("weight blocks", work, remaining_after=1)
     for t in g.tensors:
         if t.nbytes is None or t.nbytes <= 0 or t.abs + t.nbytes > g.size:
             continue
@@ -72,6 +76,7 @@ def scan_weights(rep, f, g, skip: bool = False) -> None:
             if not raw or len(raw) % bb:
                 break
             left -= len(raw)
+            progress.advance(len(raw))
             arr = np.frombuffer(raw, dtype=np.uint8).reshape(-1, bb)
             rows = dead_rows(arr, scales, span)
             n = int(rows.sum())

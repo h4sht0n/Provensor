@@ -22,8 +22,9 @@ import urllib.parse
 import urllib.request
 from dataclasses import replace
 
+from . import progress
 from .core import VERDICT_RANK, FileReport, fmt_size, safe
-from .engine import MMAP_FORMATS, Options, Scan, detect, scan_file, scan_stream
+from .engine import MMAP_FORMATS, Options, Scan, detect, environment, scan_file, scan_stream
 from .templates import normalize_template
 
 HF_BASE = "https://huggingface.co"
@@ -130,6 +131,7 @@ class Hub:
         h = hashlib.sha256()
         n = 0
         cap = expect_size if expect_size is not None else limit
+        progress.phase("downloading", expect_size or limit, remaining_after=1)
         with self._open(url) as resp, open(dest, "wb") as out:
             while True:
                 b = resp.read(min(8 << 20, cap - n + 1))
@@ -140,6 +142,7 @@ class Hub:
                     raise HubError("the server sent more data than the hub listing declares")
                 h.update(b)
                 out.write(b)
+                progress.advance(len(b))
         return n, h.hexdigest()
 
 
@@ -263,7 +266,7 @@ def _age_days(stamp) -> int | None:
 
 def scan_remote(repo: str, rev: str, opts: Options, hub: Hub, patterns=(), download: str | None = None,
                 accept: str = "pass", base: str | None = None, budget: int = 128 << 20,
-                max_download: int = 100 << 30, keep_rejected: bool = False) -> Scan:
+                max_download: int = 100 << 30, keep_rejected: bool = False, sink=None) -> Scan:
     if not REPO_RE.match(repo):
         raise HubError(f"not a repository id (expected owner/name): {safe(repo, 80)}")
     t0 = time.monotonic()
@@ -295,6 +298,8 @@ def scan_remote(repo: str, rev: str, opts: Options, hub: Hub, patterns=(), downl
     target = f"hf://{repo}@{commit}"
     scan = Scan(started=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
                 deep=bool(download), strict=opts.strict, targets=[target], meta=meta)
+    scan.environment = environment(opts, 1)
+    sink = sink or progress.NullSink()
     staging = None
     if download:
         os.makedirs(download, exist_ok=True)
@@ -303,62 +308,27 @@ def scan_remote(repo: str, rev: str, opts: Options, hub: Hub, patterns=(), downl
     remote_opts = replace(opts, remote=True, deep=False)
     kept = []
     ok = False
+    items = []
+    for s in info.get("siblings") or []:
+        if not isinstance(s, dict) or not isinstance(s.get("rfilename"), str):
+            continue
+        path = s["rfilename"]
+        shown = f"{target[:len('hf://') + len(repo) + 13]}/{safe(path, 200)}"
+        if patterns and not any(fnmatch.fnmatch(path, p) for p in patterns):
+            scan.ignored.append((shown, "not selected by --file"))
+            continue
+        items.append((s, path, shown))
+    sink.begin([(f"{repo}: {safe(path, 200)}", s.get("size") if isinstance(s.get("size"), int) else 0)
+                for s, path, _ in items])
     try:
-        for s in info.get("siblings") or []:
-            if not isinstance(s, dict) or not isinstance(s.get("rfilename"), str):
-                continue
-            path = s["rfilename"]
-            shown = f"{target[:len('hf://') + len(repo) + 13]}/{safe(path, 200)}"
-            size = s.get("size") if isinstance(s.get("size"), int) else None
-            lfs = s.get("lfs") if isinstance(s.get("lfs"), dict) else {}
-            sha = lfs.get("sha256") if re.fullmatch(r"[0-9a-f]{64}", str(lfs.get("sha256", ""))) else None
-            if patterns and not any(fnmatch.fnmatch(path, p) for p in patterns):
-                scan.ignored.append((shown, "not selected by --file"))
-                continue
-            rep = FileReport(path=shown)
-            if not _safe_relpath(path):
-                rep.format, rep.error = "unreadable", "the file name is not a safe relative path"
-                scan.files.append(rep.finalize())
-                continue
-            url = hub.file_url(repo, commit, path)
+        for slot, (s, path, shown) in enumerate(items):
+            sink.start(slot)
+            tok = progress.activate(progress.FileProgress(sink.update, slot))
             try:
-                if size is None:
-                    size = hub.size(url)
-                if staging:
-                    if size > max_download:
-                        raise HubError(f"file is larger than the download limit of {fmt_size(max_download)}")
-                    local = os.path.join(staging, *path.split("/"))
-                    n, got = hub.download(url, local, size, max_download)
-                    rep = scan_file(local, local_opts, expect_sha=sha)
-                    rep.declare("remote.download")
-                    if n != size:
-                        rep.add("remote.download", "high", "Downloaded size differs from the hub listing",
-                                f"The listing says {size:,} bytes, {n:,} arrived.")
-                        rep.finalize()
-                    rep.info["staged copy"] = local
-                    rep._local, rep._rel = local, path
-                else:
-                    rf = RangeFile(hub, url, size, budget)
-                    fmt = detect(os.path.basename(path), rf.read(64), size)
-                    if fmt in MMAP_FORMATS:
-                        if size > min(budget * 4, 1 << 30):
-                            raise HubError(f"{fmt} files need a full read; this one is {fmt_size(size)}. Use --download.")
-                        with tempfile.TemporaryDirectory(prefix="modelsentry-") as tmp:
-                            local = os.path.join(tmp, "file" + os.path.splitext(path)[1])
-                            hub.download(url, local, size, size)
-                            rep = scan_file(local, remote_opts)
-                    else:
-                        rep = scan_stream(rep, rf, size, os.path.basename(path), "", remote_opts)
-                    rep.info["fetched for analysis"] = (f"{fmt_size(size if fmt in MMAP_FORMATS else rf.fetched)} "
-                                                        f"of {fmt_size(size)}")
-                rep.path, rep.sanitizer = shown, ""
-                if sha:
-                    rep.info["SHA-256 published by the hub"] = sha
-            except HubError as exc:
-                rep.path = shown
-                rep.format = rep.format if rep.format != "unknown" else "unreadable"
-                rep.error = str(exc)
-                rep.finalize()
+                rep = _remote_file(hub, repo, commit, s, path, shown, staging, local_opts, remote_opts, budget, max_download)
+            finally:
+                progress.deactivate(tok)
+            sink.finish(slot, None if rep.format == "ignored" else rep.verdict)
             if rep.format == "ignored":
                 scan.ignored.append((shown, "not a model artifact (documentation, image or plain text)"))
                 if staging:
@@ -381,6 +351,7 @@ def scan_remote(repo: str, rev: str, opts: Options, hub: Hub, patterns=(), downl
                 meta["download"] = (f"NOT released: the verdict {scan.verdict} is worse than --accept {accept}. "
                                     "Nothing was placed in the download folder.")
     finally:
+        sink.end()
         if staging and (ok or not keep_rejected):
             shutil.rmtree(staging, ignore_errors=True)
             staging = None
@@ -388,3 +359,53 @@ def scan_remote(repo: str, rev: str, opts: Options, hub: Hub, patterns=(), downl
     scan.seconds = time.monotonic() - t0
     meta["requests"] = hub.requests
     return scan
+
+
+def _remote_file(hub, repo, commit, s, path, shown, staging, local_opts, remote_opts, budget, max_download) -> FileReport:
+    size = s.get("size") if isinstance(s.get("size"), int) else None
+    lfs = s.get("lfs") if isinstance(s.get("lfs"), dict) else {}
+    sha = lfs.get("sha256") if re.fullmatch(r"[0-9a-f]{64}", str(lfs.get("sha256", ""))) else None
+    rep = FileReport(path=shown)
+    if not _safe_relpath(path):
+        rep.format, rep.error = "unreadable", "the file name is not a safe relative path"
+        return rep.finalize()
+    url = hub.file_url(repo, commit, path)
+    try:
+        if size is None:
+            size = hub.size(url)
+        if staging:
+            if size > max_download:
+                raise HubError(f"file is larger than the download limit of {fmt_size(max_download)}")
+            local = os.path.join(staging, *path.split("/"))
+            n, got = hub.download(url, local, size, max_download)
+            rep = scan_file(local, local_opts, expect_sha=sha)
+            rep.declare("remote.download")
+            if n != size:
+                rep.add("remote.download", "high", "Downloaded size differs from the hub listing",
+                        f"The listing says {size:,} bytes, {n:,} arrived.")
+                rep.finalize()
+            rep.info["staged copy"] = local
+            rep._local, rep._rel = local, path
+        else:
+            rf = RangeFile(hub, url, size, budget)
+            fmt = detect(os.path.basename(path), rf.read(64), size)
+            if fmt in MMAP_FORMATS:
+                if size > min(budget * 4, 1 << 30):
+                    raise HubError(f"{fmt} files need a full read; this one is {fmt_size(size)}. Use --download.")
+                with tempfile.TemporaryDirectory(prefix="modelsentry-") as tmp:
+                    local = os.path.join(tmp, "file" + os.path.splitext(path)[1])
+                    hub.download(url, local, size, size)
+                    rep = scan_file(local, remote_opts)
+            else:
+                rep = scan_stream(rep, rf, size, os.path.basename(path), "", remote_opts)
+            rep.info["fetched for analysis"] = (f"{fmt_size(size if fmt in MMAP_FORMATS else rf.fetched)} "
+                                                f"of {fmt_size(size)}")
+        rep.path, rep.sanitizer = shown, ""
+        if sha:
+            rep.info["SHA-256 published by the hub"] = sha
+    except HubError as exc:
+        rep.path = shown
+        rep.format = rep.format if rep.format != "unknown" else "unreadable"
+        rep.error = str(exc)
+        rep.finalize()
+    return rep

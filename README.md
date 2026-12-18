@@ -1,126 +1,590 @@
 # modelsentry
 
-Static security scanner, sanitizer and quarantine for local AI model files. It never loads,
-renders or runs what it scans.
+**Vet AI model files before you run them.**
+
+`modelsentry` is a static security scanner, sanitizer and quarantine for local LLM and
+machine-learning model files. It inspects a model without ever loading, rendering or running
+it, tells you exactly which checks it performed, and can rebuild an unsafe file into a safe one.
+
+```text
+$ modelsentry scan ./models
+
+[UNSAFE] models/poisoned-template.gguf
+    GGUF model, 4.1 GB; 17 checks: 13 passed, 4 with findings, 0 incomplete
+    - CRITICAL: Downloads content and pipes it into an interpreter [tokenizer.chat_template]
+    - CRITICAL: Hidden directive to the model [tokenizer.chat_template]
+    - HIGH: Hidden trigger that injects text [tokenizer.chat_template]
+    > Do not load this file.
+    > Rebuild the file with the original model's chat template:
+      modelsentry sanitize models/poisoned-template.gguf -o models/poisoned-template.clean.gguf --replace-template original.jinja
+
+1 file(s) passed every check (listed in the report; -v prints them here).
+Overall: [UNSAFE]  PASS=1  UNSAFE=1  (2 file(s), 12.6s)
+
+Reports: modelsentry-reports/scan-20261218-181136.html
+         modelsentry-reports/scan-20261218-181136.json
+         modelsentry-reports/scan-20261218-181136.pdf
+```
+
+While it runs, a live display shows overall progress, which models are being scanned and how many remain:
+
+```text
+Scanning  ███████████████░░░░░░░░░░░░░░░  49%  21.3 GB of 43.6 GB  1.1 GB/s  ETA 20s  elapsed 19s
+Files     3 of 9 done, 4 in progress, 2 remaining   |   UNSAFE 1  PASS 2
+  ▸ ██████░░░░░░  53%  full-file pass     8.5 GB  Ollama llama3.1:8b (model)
+  ▸ ███░░░░░░░░░  25%  weight blocks      4.9 GB  Ollama qwen2.5:7b (model)
+  ▸ ████████░░░░  70%  full-file pass     7.2 GB  Hugging Face mistralai/Mistral-7B-v0.3: model-00001-of-00003.safetensors
+  ▸ █░░░░░░░░░░░   8%  full-file pass     2.4 GB  LM Studio: lmstudio-community/phi-4-GGUF/phi-4-Q4_K_M.gguf
+```
+
+> **Status: early release (0.3.0).** The test suite passes and every parser has been fuzzed, but
+> the tool has been exercised mostly on purpose-built test files rather than a large corpus of
+> real models. Read [Limits](#limits) before relying on it.
+
+---
+
+## Contents
+
+- [Why](#why)
+- [Features](#features)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Recommended workflow](#recommended-workflow)
+- [Commands](#commands)
+- [Understanding results](#understanding-results)
+- [What is checked](#what-is-checked)
+- [Making a scan more thorough](#making-a-scan-more-thorough)
+- [Sanitizing](#sanitizing)
+- [Quarantine](#quarantine)
+- [Reports](#reports)
+- [Suppressing reviewed findings](#suppressing-reviewed-findings)
+- [Performance](#performance)
+- [Use in CI](#use-in-ci)
+- [Use from Python](#use-from-python)
+- [Limits](#limits)
+- [Development](#development)
+
+---
+
+## Why
+
+A model file is not just numbers. Depending on the format it can carry:
+
+- **Code that runs on load.** Pickle-based formats (`.pt`, `.pth`, `.bin`, `.pkl`, `.ckpt`) execute
+  whatever the file tells Python to execute. Keras files can embed Python in Lambda layers.
+- **A chat template.** GGUF files and tokenizer configs carry a small program that rewrites every
+  conversation before the model sees it. A poisoned template can instruct the model to run
+  commands through an agent's tools, or to hide what it is doing from you.
+- **Hidden payloads.** Executables and archives can be appended after the weights, tucked into
+  padding, or stored in parts of the file that no loader reads.
+- **File-system tricks.** ONNX external-data paths and archive member names can point outside the
+  model folder.
+
+`modelsentry` checks for all of these, reports what it checked, and fails closed: a file it cannot
+verify is never reported as clean.
+
+## Features
+
+| | |
+| --- | --- |
+| **Scan before installing** | Local files and folders, or a Hugging Face repository over HTTP range requests without downloading the weights. |
+| **Scan after installing** | Finds models already installed by Ollama, Hugging Face, LM Studio, GPT4All, Jan and llama.cpp. |
+| **Gated downloads** | Download through the scanner: files are staged, scanned in full, hash-verified, and released only if they pass. |
+| **Detailed reports** | PDF, HTML and JSON after every scan, listing each check, its result, the evidence and what to do. SARIF on request. Every report carries a report ID and the host, user and settings of the scan. |
+| **Live progress** | Overall progress, data rate and time remaining, plus the name and progress of each model being scanned and how many remain. |
+| **Parallel scanning** | Several files at once on multi-core machines (`--jobs`). |
+| **Reviewed exceptions** | A suppression file records accepted false positives, pinned to the file's hash, with a reason and an expiry date. |
+| **Sanitize** | Rebuild a GGUF file without hidden data, or convert a PyTorch checkpoint to safetensors without running its pickle. |
+| **Quarantine** | Move unsafe files to a vault where nothing can load them, with restore and delete. |
+| **Format detection by content** | A renamed or mis-labelled file is still recognised and scanned. |
+| **No execution, ever** | Templates are parsed, never rendered. Pickles are walked opcode by opcode, never unpickled. |
+
+Supported formats: GGUF, pickle and PyTorch checkpoints, safetensors, ONNX, Keras (`.keras`, H5),
+TensorFlow graphs, NumPy (`.npy`, `.npz`), ZIP archives, tokenizer and model configs, Jinja chat
+templates, Ollama templates and system prompts, bundled Python and YAML.
 
 ## Install
 
-Python 3.10 or newer. Dependencies: `jinja2`, `numpy`.
+Requires Python 3.10 or newer. Dependencies: `jinja2` and `numpy`.
+
+### Recommended: pipx
+
+[pipx](https://pipx.pypa.io/) installs command-line tools into their own isolated environment
+and puts them on your `PATH`. It works on systems where `pip install` is blocked, such as macOS
+with Homebrew Python and recent Debian or Ubuntu.
 
 ```bash
-pip install ./modelsentry
-modelsentry demo ./demo            # optional: harmless sample files to try it on
+# macOS
+brew install pipx
+# Debian / Ubuntu
+sudo apt install pipx
+
+pipx ensurepath        # once; then open a new terminal
+pipx install git+https://github.com/h4sht0n/modelsentry
+```
+
+From a downloaded or cloned copy, run this in the folder that contains `pyproject.toml`:
+
+```bash
+pipx install .
+```
+
+To update later: `pipx upgrade modelsentry` (or `pipx install --force .` for a local copy).
+
+### Alternative: a virtual environment
+
+```bash
+python3 -m venv ~/.venvs/modelsentry
+source ~/.venvs/modelsentry/bin/activate    # Windows: ~\.venvs\modelsentry\Scripts\activate
+pip install git+https://github.com/h4sht0n/modelsentry
+```
+
+Activate the environment in each new terminal before running `modelsentry`.
+
+> **`error: externally-managed-environment`?** Your system Python does not allow `pip` to
+> install packages into it. Use one of the two methods above. Do not pass
+> `--break-system-packages`.
+
+Check the install:
+
+```bash
+modelsentry --version
+```
+
+## Quick start
+
+Try it on harmless sample files first. The `demo` command writes a mix of clean and
+deliberately "poisoned" files whose payloads are inert:
+
+```bash
+modelsentry demo ./demo
 modelsentry scan ./demo
 ```
 
-## The recommended workflow
+Then open the HTML report it prints the path of.
+
+Scan your own files:
 
 ```bash
-# 1. Vet a Hugging Face repository before anything touches your disk (seconds, a few MB)
-modelsentry remote owner/name --file "*Q4_K_M.gguf" --base original-owner/original-model
+modelsentry scan ./model.gguf                 # one file
+modelsentry scan ~/models                     # a folder, recursively
+modelsentry scan ./model.gguf --sha256 <hex>  # also verify a published hash
+```
 
-# 2. Download through the scanner: files land in a staging area, are scanned in full,
-#    and are released to ./models only if every file passes
-modelsentry remote owner/name --file "*Q4_K_M.gguf" --base original-owner/original-model \
+## Recommended workflow
+
+**1. Look before you download.** A quick remote scan reads only headers, templates and the end of
+each file, usually a few megabytes:
+
+```bash
+modelsentry remote owner/model-GGUF --file "*Q4_K_M.gguf" --base original-owner/original-model
+```
+
+**2. Download through the scanner.** Files land in a staging area, are scanned in full, and are
+released to `./models` only if every file passes:
+
+```bash
+modelsentry remote owner/model-GGUF --file "*Q4_K_M.gguf" \
+    --base original-owner/original-model \
     --download ./models --strict --quarantine
+```
 
-# 3. Re-check what is already installed, from time to time
+**3. Re-check what is installed** from time to time, because detection rules improve:
+
+```bash
 modelsentry installed --quarantine
 ```
 
 ## Commands
 
-| Command | What it does |
+| Command | Purpose |
 | --- | --- |
-| `scan PATH...` | Scan local files or folders. |
-| `remote OWNER/NAME[@REV]` | Scan a Hugging Face repository over range requests, pinned to a commit. With `--download DIR`, download, scan in full and release only acceptable results. |
-| `installed` | Scan models installed by Ollama, Hugging Face, LM Studio, GPT4All, Jan and llama.cpp (default folders). |
-| `sanitize IN -o OUT` | Write a safe copy. The result is scanned automatically. |
-| `quarantine list / restore ID / delete ID` | Manage quarantined files. |
-| `checks` | List every security check. |
+| `modelsentry scan PATH...` | Scan local files or folders. |
+| `modelsentry remote OWNER/NAME[@REV]` | Scan a Hugging Face repository, pinned to a commit. Add `--download DIR` for a gated download. |
+| `modelsentry installed` | Scan models in the default folders of common local runtimes. |
+| `modelsentry sanitize IN -o OUT` | Write a safe copy and scan it. |
+| `modelsentry quarantine list` | Show quarantined files and why they are there. |
+| `modelsentry quarantine restore ID` | Put a file back (hash-verified). |
+| `modelsentry quarantine delete ID` | Remove a quarantined file for good. |
+| `modelsentry checks` | List every security check the tool performs. |
+| `modelsentry demo DIR` | Write harmless sample files. |
 
-Every scan writes an HTML and a JSON report to `./modelsentry-reports/`, listing each check
-that ran on each file, its result, findings with evidence, and what to do.
+Run any command with `--help` for its options.
 
-### Options that make a scan more thorough
+### Common options
 
 | Option | Effect |
 | --- | --- |
-| `--base OWNER/NAME` or `--base-template FILE` | Every GGUF chat template must be **identical** to the original model's template. This is an exact comparison, so new wording or obfuscation cannot evade it. `remote` does this automatically with the base model the repository declares, and says that the declaration is the repository's own. |
-| `--strict` | Fail closed. Pickle formats are never accepted. A GGUF template that was not compared with an original is not PASS. Documentation is checked for instructions aimed at AI agents. |
-| `--sha256 HEX` | Verify a single download against a published hash. |
-| `--quarantine` | Move UNSAFE files into the vault (`--quarantine-on review` to include REVIEW). |
-| `--token-env VAR` | Send the Hugging Face token stored in that environment variable. No token is ever sent without it. |
+| `--strict` | Fail closed. See [Making a scan more thorough](#making-a-scan-more-thorough). |
+| `--base OWNER/NAME` | Require GGUF chat templates to be identical to this original model's template. |
+| `--base-template FILE` | The same, with a local template file. |
+| `--quarantine` | Move `UNSAFE` files to the vault. `--quarantine-on review` includes `REVIEW`. |
+| `--sha256 HEX` | Verify a single file against a published hash. |
+| `--no-deep` | Skip the full-file pass. Faster, but the result is `INCOMPLETE`. |
+| `-j N`, `--jobs N` | Scan N files at once (default: up to 4, depending on CPU cores). |
+| `--no-progress` | Hide the live progress display. When output is not a terminal, one line per finished file is printed instead. |
+| `--suppress FILE` | Apply reviewed exceptions. See [Suppressing reviewed findings](#suppressing-reviewed-findings). |
+| `--report-dir DIR` | Where reports go (default `./modelsentry-reports`). `--no-report` turns them off. |
+| `--formats LIST` | Report formats written to the report folder (default `html,json,pdf`). |
+| `--paper letter\|a4` | PDF page size (default `letter`). |
+| `--pdf FILE`, `--html FILE`, `--json FILE`, `--sarif FILE` | Also write a report to a specific file. |
+| `--fail-on unsafe\|review\|incomplete` | Lowest verdict that gives a non-zero exit code. |
+| `-v` | Print every check and the evidence for each finding, and list files that passed. |
 
-## Verdicts and exit codes
+### Remote options
+
+| Option | Effect |
+| --- | --- |
+| `--file PATTERN` | Only scan matching files, for example `"*Q4_K_M.gguf"`. Repeatable. |
+| `--download DIR` | Stage, scan in full, and release to `DIR` only on an acceptable result. |
+| `--accept pass\|incomplete\|review` | Worst verdict that `--download` still releases (default `pass`). `UNSAFE` is never released. |
+| `--token-env VAR` | Send the Hugging Face token stored in that environment variable. Without this option no token is ever sent. |
+| `--file-timeout SECONDS` | Time limit per file (default 300, plus 1 s per 64 MiB). A file that runs past it is reported as `ERROR`. |
+| `--max-memory-gb GB` | Heap limit for each scanning process (default 4). Memory-mapped model files do not count against it. |
+| `--no-isolation` | Analyse files in the main process with no time or memory limit. Not recommended for untrusted files. |
+| `--max-fetch-mb N` | Most data to fetch per file without `--download` (default 128). |
+
+## Understanding results
+
+Every file gets one verdict.
 
 | Verdict | Meaning | Exit code |
 | --- | --- | --- |
-| `PASS` | Every check ran and found nothing. | 0 |
-| `INCOMPLETE` | Nothing found, but a check could not run completely. | 3 |
-| `UNSUPPORTED` | File type not covered, so not checked. Never reported as PASS. | 3 |
-| `REVIEW` | Something unusual. A person should look. | 2 |
-| `UNSAFE` | A known attack pattern or a way to run code. Do not load. | 2 |
-| `ERROR` | File could not be read. | 1 |
+| `PASS` | Every check ran on the whole file and found nothing. | 0 |
+| `INCOMPLETE` | Nothing was found, but at least one check could not run completely. The report says which. | 3 |
+| `UNSUPPORTED` | The file type is not covered, so it was not checked. Never reported as `PASS`. | 3 |
+| `REVIEW` | Something unusual was found. A person should look before the model is used. | 2 |
+| `UNSAFE` | A pattern used in real attacks, or a way to run code, was found. Do not load it. | 2 |
+| `ERROR` | The file could not be read or analysed. | 1 |
+
+The overall result of a scan is the worst verdict of any file in it.
+
+Findings carry a severity: `critical` and `high` produce `UNSAFE`; `medium` and `low` produce
+`REVIEW`; `info` is a note that does not change the verdict.
 
 ## What is checked
 
-Files are recognised by content, not by name.
+Files are recognised by their content, not their name.
 
-- **GGUF**: header limits, duplicate keys, tensor bounds and overlaps, hidden data in padding,
-  data after the last tensor, embedded executables, content hidden in unused weight blocks
-  (heuristic), and every chat template (default, named and duplicate copies).
-- **Chat templates and prompts**: commands, downloaders, reverse shells, persistence, hidden
-  directives, exfiltration URLs, sandbox escapes, triggers on message content, on the date and on
-  conversation length, and the same again after undoing split, reversed, joined, base64 and
-  invisible-character obfuscation. Optionally an exact comparison with the original template.
-- **Pickle and PyTorch**: every opcode is walked and every import classified. Nested and stacked
-  pickles are followed.
-- **Safetensors**, **ONNX**, **Keras / HDF5 / TensorFlow**, **NumPy**, ZIP archives.
-- **Repository files**: `auto_map` (remote code), Python source, unsafe YAML tags, and in strict
-  mode documentation.
-- **All files**: SHA-256, hash verification, ZIP polyglots.
+<details>
+<summary><strong>GGUF</strong></summary>
+
+- Header structure, with strict limits so a crafted header cannot stall or exhaust the scanner
+- Duplicate metadata keys (loaders disagree on which copy wins)
+- Tensor table: bounds, overlaps, alignment, block sizes
+- Hidden data in the padding between sections
+- Data appended after the last tensor, including executables, archives and scripts
+- Embedded executables anywhere in the file
+- Content hidden in unused weight blocks (heuristic, common quantisation types)
+- Every chat template: the default one, named ones such as `tool_use`, and duplicate copies
+</details>
+
+<details>
+<summary><strong>Chat templates and prompts</strong> (GGUF, <code>tokenizer_config.json</code>, <code>.jinja</code>, Ollama)</summary>
+
+- Shell commands, downloaders, droppers, reverse shells, persistence mechanisms
+- Hidden directives to the model, instruction-override phrases, instructions to conceal
+- Exfiltration patterns: URLs built from conversation data, external images, secret paths
+- Template-injection constructs that reach Python internals
+- Triggers on message content, on the date, and on conversation length
+- The same checks again after undoing obfuscation: split, joined and reversed strings, shell
+  escape characters, base64, invisible and bidirectional Unicode
+- Optionally, an exact comparison with the original model's template
+</details>
+
+<details>
+<summary><strong>Pickle and PyTorch</strong> (<code>.pt</code>, <code>.pth</code>, <code>.bin</code>, <code>.pkl</code>, <code>.ckpt</code>, NumPy object arrays)</summary>
+
+- Every opcode is walked statically; nothing is unpickled
+- Every import is classified: safe tensor rebuilding, library objects, unknown code, exploit
+  building blocks, direct code execution
+- Imports that are assembled to hide what they are
+- Nested pickles, several pickles in one file, data after the pickle
+- Archive checks for zip-based checkpoints: path traversal, links, duplicates, bombs
+</details>
+
+<details>
+<summary><strong>Safetensors, ONNX, Keras, TensorFlow</strong></summary>
+
+- **Safetensors:** header validity, duplicate keys, exact coverage of the file, trailing data,
+  metadata contents
+- **ONNX:** external-data paths that leave the model directory, custom operator domains
+- **Keras:** Lambda layers with embedded Python, config entries that import arbitrary modules
+- **HDF5 / TensorFlow graphs:** Lambda markers, Python-callback and file-system operators
+  (marker search only, so these never reach `PASS`)
+</details>
+
+<details>
+<summary><strong>Repository files and everything else</strong></summary>
+
+- `auto_map` and similar config entries that request running repository code
+- Bundled Python source: process, network and eval calls
+- YAML tags that construct Python objects
+- In strict mode, documentation: instructions aimed at AI agents that read the model card
+- All files: SHA-256, optional hash verification, ZIP polyglots, disguised binaries
+</details>
+
+Run `modelsentry checks` for the complete list.
+
+## Making a scan more thorough
+
+Pattern-based checks can be evaded by new wording. Two options close most of that gap.
+
+**Compare the chat template with the original (`--base`).** A converter copies the chat template
+unchanged, so a GGUF file's template should be byte-for-byte identical to the original model's.
+This comparison does not depend on recognising an attack; any difference at all is reported.
+
+```bash
+modelsentry scan ./model.gguf --base original-owner/original-model
+modelsentry scan ./model.gguf --base-template ./original_template.jinja
+```
+
+`remote` does this automatically using the base model the repository declares, and labels the
+result as the repository's own claim. Pass `--base` yourself to name a source you trust.
+
+**Fail closed (`--strict`).**
+
+- Pickle-based formats are never accepted, even when nothing was found in them.
+- A GGUF chat template that was not compared with an original is not `PASS`.
+- Documentation is checked for instructions aimed at AI agents.
 
 ## Sanitizing
 
-- **GGUF**: `sanitize model.gguf -o clean.gguf [--strip-template | --replace-template good.jinja] [--scrub-weights]`
-  rebuilds the file with one copy of each key, zeroed padding and nothing after the last tensor.
-  Tensor bytes are copied and verified by hash. `--scrub-weights` also zeroes the unused bytes of
-  blocks whose scale is zero, which does not change any weight value.
-- **PyTorch zip checkpoint**: `sanitize model.pt -o model.safetensors` extracts the tensors
-  without running the checkpoint's pickle. It refuses anything that is not plain tensors.
+`sanitize` never modifies its input. It writes a new file, verifies it, and scans it.
+
+**GGUF**
+
+```bash
+modelsentry sanitize model.gguf -o clean.gguf
+modelsentry sanitize model.gguf -o clean.gguf --replace-template original.jinja
+modelsentry sanitize model.gguf -o clean.gguf --strip-template
+modelsentry sanitize model.gguf -o clean.gguf --scrub-weights
+```
+
+The rebuilt file has one copy of each metadata key, default alignment, zeroed padding and nothing
+after the last tensor. Tensor bytes are copied and verified by hash.
+
+| Option | Effect |
+| --- | --- |
+| `--replace-template FILE` | Replace the chat template with a trusted one and remove named templates. Preferred when the template is the problem. |
+| `--strip-template` | Remove all chat templates. |
+| `--scrub-weights` | Zero the unused bytes of weight blocks whose scale is zero. No weight value changes. |
+
+By default the chat template is kept. If the scan flagged it, use one of the two template options.
+
+**PyTorch checkpoint to safetensors**
+
+```bash
+modelsentry sanitize model.pt -o model.safetensors
+```
+
+The tensors are extracted without running the checkpoint's pickle. Anything that is not a plain
+dictionary of tensors is refused, which is itself a signal: a file that needs code to load should
+not be trusted.
 
 ## Quarantine
 
 A model file is data. It cannot do anything until a program loads it, so quarantine has one job:
-make sure nothing loads it by accident. A quarantined file is moved to a private vault
-(`~/.modelsentry/quarantine`, or `$MODELSENTRY_QUARANTINE`), renamed, scrambled at its start so
-no loader recognises it, stripped of permissions, and recorded with its hash, origin and the
-reasons. `restore` reverses this and verifies the hash; `delete` removes it for good.
-Quarantine does not undo what a malicious model already caused when it was used.
+make sure nothing loads it by accident while you decide what to do. This is the same approach
+antivirus products take.
+
+A quarantined file is:
+
+1. moved to a private vault (`~/.modelsentry/quarantine`, or `$MODELSENTRY_QUARANTINE`),
+2. renamed, so no tool recognises it by name,
+3. scrambled at its start, so no loader recognises its content,
+4. stripped of all permissions,
+5. recorded with its hash, origin and the reasons.
+
+```bash
+modelsentry scan ~/models --quarantine
+modelsentry quarantine list
+modelsentry quarantine restore 20261218-181136-e1b3be854534 --to ./analysis/sample.gguf
+modelsentry quarantine delete  20261218-181136-e1b3be854534
+```
+
+A short note is left where the file was. Quarantine does not undo anything a malicious model
+already caused when it was used.
+
+## Reports
+
+Every scan writes three files to `./modelsentry-reports/`, named after the time of the scan:
+
+- **PDF** for sharing and record keeping. An executive summary page (overall verdict, key figures,
+  verdict distribution, who ran the scan, where and with which settings), recommended actions with
+  exact commands, a table of all findings by severity, a detailed section for every file that
+  needs attention (findings with evidence and the result of every check), the list of files that
+  passed, and appendices with verdict definitions, the full check catalogue and the scope and
+  limitations. Every page carries the report ID, the overall verdict and page numbers.
+- **HTML** for reading in a browser: the same content, interactive.
+- **JSON** for tools and audit pipelines: everything, in a stable structure.
+
+The three files share one report ID (for example `MS-20261218-DF1DEEEA`), so a PDF handed to an
+auditor can be matched to its JSON. Add `--sarif FILE` for code-scanning dashboards, and use
+`--formats` to choose which formats are written.
+
+Reports are safe to open: every string taken from a scanned file is escaped, the HTML loads nothing
+from the network, and the PDF renderer is never given markup from a scanned file. The PDF uses
+DejaVu Sans when it is installed (most Linux systems), Arial on macOS and Windows, and the built-in
+PDF fonts otherwise; characters the font cannot draw are written as `\uXXXX` escapes.
+
+## Suppressing reviewed findings
+
+A finding that a person has reviewed and accepted, such as a link to the publisher's website in a
+chat template, can be recorded in a suppression file so it stops counting towards the verdict:
+
+```json
+{
+  "suppressions": [
+    {
+      "sha256": "3f2a9c...the file's full SHA-256 from the report...",
+      "check": "content.network",
+      "title": "External URL",
+      "reason": "Link to the publisher's documentation, reviewed by J. Smith",
+      "expires": "2027-06-30"
+    }
+  ]
+}
+```
+
+```bash
+modelsentry scan ~/models --suppress modelsentry-suppressions.json
+```
+
+The rules are deliberately strict:
+
+- Each entry is pinned to one file's SHA-256, so a changed or replaced file never inherits it.
+- A reason of at least eight characters is required. `title` is optional; without it, every
+  finding of that check on that file is suppressed.
+- Expired entries are ignored and reported.
+- **Critical findings can never be suppressed.**
+- Suppressed findings remain visible in every report, with their reason and expiry date.
+
+Find a file's SHA-256 and the check ID of a finding in any report. The JSON report lists both.
+
+## Performance
+
+The full-file pass (hash, hidden-executable search and weight-block check) is CPU-bound and uses
+one core per file. Measured in the build environment: about 370 MB/s per file on one core, and
+about 540 MB/s with two files in parallel. Speeds on your hardware will differ.
+
+- Use `--jobs` to scan several files at once. The default is up to four; on a machine with many
+  cores and fast storage, more can help.
+- `--no-deep` skips the full-file pass for a quick look in seconds. Templates, headers, appended
+  data and pickles are still checked, but the verdict is `INCOMPLETE` at best.
+- GGUF files with quantised weights are read twice (weight blocks, then the full pass), so the
+  per-file bar may run through two phases.
+- Press Ctrl+C to stop a scan at any time. Nothing is written or quarantined when a scan is
+  interrupted.
+
+## Use in CI
+
+Only `PASS` exits with code 0 by default, so a pipeline stops on anything that was not fully
+verified.
+
+```yaml
+- name: Scan models
+  run: |
+    pip install git+https://github.com/h4sht0n/modelsentry
+    modelsentry scan ./models --strict --sarif modelsentry.sarif
+
+- name: Keep the report
+  if: always()
+  uses: actions/upload-artifact@v4
+  with:
+    name: modelsentry-report
+    path: |
+      modelsentry-reports/
+      modelsentry.sarif
+```
+
+Use `--fail-on unsafe` to fail only on `UNSAFE`, or `--fail-on review` to also fail on `REVIEW`.
+
+## Use from Python
+
+```python
+from modelsentry import Options, scan_file, scan_paths, sanitize_gguf
+
+report = scan_file("model.gguf", Options(strict=True))
+print(report.verdict)
+for finding in report.findings:
+    print(finding.severity, finding.title, finding.location)
+for check in report.checks.values():
+    print(check.status, check.title)
+
+if report.verdict != "PASS":
+    sanitize_gguf("model.gguf", "model.clean.gguf", template="strip")
+
+scan = scan_paths(["./models"], Options())
+print(scan.verdict, scan.counts())
+```
 
 ## Limits
 
-No scanner can promise zero false negatives. This one is built to fail closed, so that what it
-cannot verify is not reported as PASS, but these gaps remain:
+No scanner can promise zero false negatives. `modelsentry` is built to fail closed, so that what
+it cannot verify is not reported as `PASS`, but these gaps remain:
 
-- Static analysis only. It cannot detect behaviour trained into the weights (a backdoored model).
-- Pattern checks on templates can be evaded by new phrasing. Use `--base`, which cannot.
-- The weight-block check covers the common quantisation types, not the IQ and ternary types or
-  unused bits inside blocks that are in use. Its thresholds were not calibrated on real models.
-- HDF5 and TensorFlow graphs are searched for markers, not parsed, so they never reach `PASS`.
-- A remote scan without `--download` reads only parts of each file and ends in `INCOMPLETE` at best.
-- Remote scanning was tested against a local stand-in for the hub. The listing format was checked
-  against the live Hugging Face API; ranged downloads from its CDN were not run from the build
-  environment.
-- The PyTorch converter was tested on files written in the `torch.save` layout by this project's
-  tests, not on checkpoints produced by PyTorch itself.
+- **Static analysis only.** It cannot detect behaviour trained into the weights, such as a model
+  backdoored to respond maliciously to certain prompts.
+- **Pattern checks can be evaded.** New phrasing or a new obfuscation can slip past the template
+  rules. Use `--base`, which compares exactly.
+- **Weight-block check is a heuristic.** It covers the common quantisation types, not the IQ and
+  ternary types or unused bits inside blocks that are in use. Its thresholds have not been
+  calibrated on a large set of real models.
+- **HDF5 and TensorFlow graphs** are searched for markers rather than parsed, so they never reach
+  `PASS`.
+- **Remote scans without `--download`** read only parts of each file and end in `INCOMPLETE` at
+  best.
+- **Suppressions are trusted input.** Anyone who can edit the suppression file can hide
+  non-critical findings for the files it names. Keep it under version control and review changes.
+- **Limited real-world testing.** Remote scanning was tested against a local stand-in for the
+  hub; the listing format was checked against the live Hugging Face API, but ranged downloads
+  from its CDN were not run from the build environment. The PyTorch converter was tested on files
+  written in the `torch.save` layout by this project's tests, not on checkpoints produced by
+  PyTorch itself. Expect some false alarms on community chat templates until the rules are tuned.
 
-Because of the first point, also limit what a model can do when it runs: no shell or file tools
-for a model you have not used before, and no network access for the runtime where possible.
+Because of the first point, also limit what a model can do when it runs: give no shell or file
+tools to a model you have not used before, and keep the runtime off the network where you can.
 
-## Tests
+## Development
 
 ```bash
-pip install pytest && pytest
+git clone https://github.com/h4sht0n/modelsentry
+cd modelsentry
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+pytest
 ```
+
+Project layout:
+
+```text
+src/modelsentry/
+  cli.py          command line interface
+  engine.py       format detection, scan pipeline, installed-model discovery
+  remote.py       Hugging Face scanning over range requests, gated downloads
+  fmt_gguf.py     GGUF container checks
+  fmt_pickle.py   pickle, PyTorch, NumPy and ZIP checks
+  fmt_other.py    safetensors, ONNX, Keras, HDF5, TensorFlow, configs, code
+  templates.py    chat-template syntax-tree analysis and comparison
+  textrules.py    pattern rules and de-obfuscation
+  weights.py      unused weight-block check and scrubbing
+  sanitize.py     GGUF rebuild, PyTorch-to-safetensors conversion
+  quarantine.py   quarantine vault
+  report.py       console, JSON, HTML and SARIF reports
+  report_pdf.py   PDF report
+  progress.py     live progress display
+  suppress.py     suppression of reviewed findings
+tests/            test suite (malicious samples are inert and are never loaded)
+```
+
+The test fixtures include files that look malicious to a scanner. Their commands point at
+reserved documentation addresses, the "executable" is a header stub that cannot run, and nothing
+is ever loaded.
+
+### Reporting problems
+
+A missed detection or a false alarm is the most useful report you can file. Please include the
+output of `modelsentry --version` and, if the file is public, a link to it and its SHA-256. Do
+not attach live malware to an issue.

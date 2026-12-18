@@ -11,6 +11,7 @@ import sys
 
 from .core import CHECKS, TOOL, VERSION, fmt_size, safe
 from .engine import Options, detect, scan_installed, scan_paths
+from .progress import Display, NullSink
 from .report import render_html, render_sarif, render_text, to_dict, write_reports
 
 
@@ -36,7 +37,9 @@ def _token(args):
 
 def _options(args) -> Options:
     """Scan options, including the original model's chat template when one was named."""
-    opts = Options(deep=not args.no_deep, strict=args.strict)
+    opts = Options(deep=not args.no_deep, strict=args.strict, isolate=not getattr(args, "no_isolation", False),
+                   file_timeout=float(getattr(args, "file_timeout", 300)),
+                   max_memory=int(float(getattr(args, "max_memory_gb", 4)) * (1 << 30)))
     try:
         if getattr(args, "base_template", None):
             from .remote import load_base_local
@@ -67,7 +70,27 @@ def _quarantine(scan, args) -> None:
                 print(f"Could not quarantine {safe(local, 200)}: {safe(exc, 200)}", file=sys.stderr)
 
 
+def _sink(args, title: str = "Scanning"):
+    return NullSink() if args.no_progress else Display(sys.stderr, title)
+
+
+def _jobs(args) -> int:
+    if args.jobs is not None:
+        return max(1, args.jobs)
+    return max(1, min(4, os.cpu_count() or 1))
+
+
 def _finish(scan, args) -> int:
+    if args.suppress:
+        from .suppress import SuppressError, apply, load
+        try:
+            apply(scan, load(args.suppress))
+        except SuppressError as exc:
+            print(f"Suppression file: {safe(exc, 300)}", file=sys.stderr)
+            return 1
+        if scan.suppression.get("expired rules"):
+            print(f"Note: {scan.suppression['expired rules']} suppression(s) have expired and were not applied.",
+                  file=sys.stderr)
     if args.quarantine:
         _quarantine(scan, args)
     staging = getattr(scan, "staging", None)
@@ -77,13 +100,25 @@ def _finish(scan, args) -> int:
     print(render_text(scan, args.verbose, color))
     if not args.no_report:
         stem = "scan-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        paths = write_reports(scan, args.report_dir, stem)
-        print(f"\nReport: {paths['html']}\n        {paths['json']}")
+        formats = [f.strip().lower() for f in args.formats.split(",") if f.strip()]
+        paths = write_reports(scan, args.report_dir, stem, formats, args.paper)
+        shown = [p for k, p in paths.items() if not k.startswith("error:")]
+        if shown:
+            print("\nReports: " + "\n         ".join(shown))
+        for k, err in paths.items():
+            if k.startswith("error:"):
+                print(f"The {k[6:].upper()} report was not written: {err}", file=sys.stderr)
     for path, render in ((args.html, render_html), (args.json, lambda s: json.dumps(to_dict(s), indent=2)),
                          (args.sarif, lambda s: json.dumps(render_sarif(s), indent=2))):
         if path:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(render(scan))
+    if args.pdf:
+        from .report_pdf import PDFUnavailable, render_pdf
+        try:
+            render_pdf(scan, args.pdf, args.paper)
+        except PDFUnavailable as exc:
+            print(f"The PDF report was not written: {exc}", file=sys.stderr)
     return _exit_code(scan.verdict, args.fail_on)
 
 
@@ -91,11 +126,11 @@ def _cmd_scan(args) -> int:
     if args.sha256 and (len(args.paths) != 1 or os.path.isdir(args.paths[0])):
         print("--sha256 needs exactly one file.", file=sys.stderr)
         return 1
-    return _finish(scan_paths(args.paths, _options(args), args.sha256), args)
+    return _finish(scan_paths(args.paths, _options(args), args.sha256, _jobs(args), _sink(args)), args)
 
 
 def _cmd_installed(args) -> int:
-    scan = scan_installed(_options(args))
+    scan = scan_installed(_options(args), _jobs(args), _sink(args))
     if not scan.targets:
         print("No model folders of Ollama, Hugging Face, LM Studio, GPT4All, Jan or llama.cpp were found in their "
               "default places. Pass the folder to `scan` instead.")
@@ -113,7 +148,7 @@ def _cmd_remote(args) -> int:
         hub = Hub(base=os.environ.get("MODELSENTRY_HUB", "https://huggingface.co"), token=_token(args))
         scan = scan_remote(repo, rev or "main", _options(args), hub, patterns=args.file or (), download=args.download,
                            accept=args.accept, base=args.base, budget=args.max_fetch_mb << 20,
-                           keep_rejected=args.quarantine)
+                           keep_rejected=args.quarantine, sink=_sink(args, "Remote  "))
     except HubError as exc:
         print(f"Remote scan failed: {safe(exc, 300)}", file=sys.stderr)
         return 1
@@ -165,7 +200,7 @@ def _cmd_sanitize(args) -> int:
         if res["non_tensor_entries_dropped"]:
             print(f"  entries that were not tensors were left out: {', '.join(map(str, res['non_tensor_entries_dropped'][:8]))}")
     print("\nScanning the result:\n")
-    args.paths, args.sha256, args.quarantine = [args.output], None, False
+    args.paths, args.sha256, args.quarantine, args.suppress = [args.output], None, False, None
     return _cmd_scan(args)
 
 
@@ -223,6 +258,17 @@ def _common(p, base: bool = True) -> None:
                    help="Move files with an UNSAFE verdict into the quarantine vault so nothing can load them.")
     p.add_argument("--quarantine-on", choices=("unsafe", "review"), default="unsafe",
                    help="Lowest verdict that --quarantine acts on (default: unsafe).")
+    p.add_argument("-j", "--jobs", type=int, metavar="N",
+                   help="Files to scan in parallel (default: up to 4, depending on CPU cores). Each job uses one core.")
+    p.add_argument("--no-progress", action="store_true", help="Do not show the progress display.")
+    p.add_argument("--file-timeout", type=float, default=300, metavar="SECONDS",
+                   help="Time limit per file, plus 1 s per 64 MiB (default: 300). A file that runs past it is ERROR.")
+    p.add_argument("--max-memory-gb", type=float, default=4, metavar="GB",
+                   help="Heap limit for each scanning process (default: 4; 0 = no limit). Memory-mapped files do not count.")
+    p.add_argument("--no-isolation", action="store_true",
+                   help="Analyse files in this process without time or memory limits. Faster to start, less safe.")
+    p.add_argument("--suppress", metavar="FILE",
+                   help="JSON file of reviewed false positives, pinned to file hashes (see README). Critical findings cannot be suppressed.")
     p.add_argument("--no-deep", action="store_true",
                    help="Skip the full-file pass (hash, embedded-executable search, weight blocks). Faster, but INCOMPLETE.")
     p.add_argument("--report-dir", default="modelsentry-reports", help="Folder for the HTML and JSON report (default: ./modelsentry-reports).")
@@ -230,6 +276,10 @@ def _common(p, base: bool = True) -> None:
     p.add_argument("--html", help="Also write the HTML report to this file.")
     p.add_argument("--json", help="Also write the JSON report to this file.")
     p.add_argument("--sarif", help="Also write a SARIF 2.1.0 report (for code-scanning dashboards).")
+    p.add_argument("--pdf", help="Also write the PDF report to this file.")
+    p.add_argument("--formats", default="html,json,pdf",
+                   help="Report formats written to --report-dir (default: html,json,pdf).")
+    p.add_argument("--paper", choices=("letter", "a4"), default="letter", help="PDF page size (default: letter).")
     p.add_argument("-v", "--verbose", action="store_true", help="Print every check and the evidence for each finding.")
     p.add_argument("--no-color", action="store_true")
     p.add_argument("--fail-on", choices=("unsafe", "review", "incomplete"), default="incomplete",
@@ -289,7 +339,11 @@ def main(argv=None) -> int:
     if args.cmd == "quarantine" and args.action != "list" and not args.id:
         print("quarantine restore/delete needs an id (see `quarantine list`).", file=sys.stderr)
         return 1
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except KeyboardInterrupt:
+        print("\nInterrupted. The scan was stopped; no report was written and nothing was quarantined.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

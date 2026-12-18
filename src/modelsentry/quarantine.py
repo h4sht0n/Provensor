@@ -62,21 +62,32 @@ def quarantine(path: str, verdict: str = "", reasons: list | None = None, sha256
     os.makedirs(vault, mode=0o700, exist_ok=True)
     if os.path.commonpath([os.path.realpath(vault), real]) == os.path.realpath(vault):
         raise QuarantineError("the file is already inside the quarantine vault")
-    sha256 = sha256 or _sha256(real)
+    scanned = sha256.lower()
+    sha256 = scanned or _sha256(real)
     qid = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + sha256[:12]
     dest = os.path.join(vault, qid + ".quarantined")
     if os.path.exists(dest):
         raise QuarantineError("this file was quarantined a moment ago")
     shutil.move(real, dest)  # a rename on the same disk, a copy and delete across disks
+    os.chmod(dest, 0o600)
+    # Hashed after the move, inside the private vault: a file swapped between the scan and this point
+    # is still quarantined, and the record says that it is not what was scanned.
+    moved = _sha256(dest)
     _flip(dest)
     os.chmod(dest, 0)
     entry = {"id": qid, "original_path": real, "scanned_path": os.path.abspath(path), "sha256": sha256,
              "source": source, "size": st.st_size, "mode": stat.S_IMODE(st.st_mode), "verdict": verdict, "reasons": (reasons or [])[:20],
              "quarantined_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+    if moved != sha256:
+        entry["sha256"] = moved
+        entry["scanned_sha256"] = sha256
+        entry["warning"] = "the file changed between the scan and quarantine; the vault holds the changed content"
     with open(os.path.join(vault, qid + ".json"), "w", encoding="utf-8") as fh:
         json.dump(entry, fh, indent=2)
     try:
-        with open(real + ".QUARANTINED.txt", "w", encoding="utf-8") as fh:
+        # O_EXCL and O_NOFOLLOW: a planted file or link with this name cannot redirect the write.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(real + ".QUARANTINED.txt", flags, 0o644), "w", encoding="utf-8") as fh:
             fh.write(f"modelsentry moved this file to quarantine because the scan verdict was {verdict}.\n"
                      f"Quarantine id: {qid}\nTo see why:   modelsentry quarantine list\n"
                      f"To delete it: modelsentry quarantine delete {qid}\n"
