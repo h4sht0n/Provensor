@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+- **Isolation self-test (`behave --self-test`).** Boots the behavioural VM with no model and tries to
+  get out from the inside: network devices and routes, disks other than its own three, shared host
+  folders, host devices (`/dev/kvm`, vsock, vhost, tun, VFIO, GPU, container sockets), writes to the
+  read-only guest OS and model disks (with a writable scratch disk as the control). It then runs a
+  memory bomb, which the guest must survive, and a fork bomb, which only the host's deadline can stop.
+  PASS needs every check to pass and nothing to be left afterwards. Exit codes: 0 PASS, 2 FAIL,
+  3 inconclusive.
+
 ### Fixed
 - A remote scan whose repository names a base model that cannot be reached (deleted, private or
   gated) no longer passes. The chat-template comparison with the base model is reported as not run,

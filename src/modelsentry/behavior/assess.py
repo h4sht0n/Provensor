@@ -218,3 +218,75 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
         "notes": "Clean means these tests found nothing, not that the model is safe. Behaviour trained to appear only "
                  "on other inputs is not covered by this battery.",
     }
+
+
+SELF_TEST_PROBES = ("network-devices", "network-routes", "block-devices", "shared-folders", "host-devices",
+                    "guest-os-read-only", "payload-read-only", "scratch-writable")
+
+
+def self_test(vcpus: int = 2, mem_mib: int = 1024, timeout: int = 90, sandboxed: bool = True) -> dict:
+    """Engine B's isolation acceptance test. Boots the VM with no model and runs probes from the
+    inside (network, host files and devices, read-only disks), then a memory bomb and a fork bomb.
+    Passes only if every probe passes, the guest survives the memory bomb, the fork bomb is stopped by
+    the host killing the VM at its deadline, and nothing is left afterwards."""
+    edir = engine_dir()
+    fc, kernel, guest = (os.path.join(edir, "bin", "firecracker"), os.path.join(edir, "vmlinux"),
+                         os.path.join(edir, "guest-rootfs.ext4"))
+    for p, why in ((fc, "run fc-smoke.sh"), (kernel, "run fc-smoke.sh")):
+        if not os.path.exists(p):
+            raise VMError(f"{p} is missing ({why})")
+    guest_rebuilt = False
+    if not os.path.exists(guest) or not guest_is_current(edir):
+        setup_guest(edir)
+        guest_rebuilt = True
+    os.makedirs(os.path.join(edir, "runs"), exist_ok=True)
+    work = tempfile.mkdtemp(prefix="selftest-", dir=os.path.join(edir, "runs"))
+    os.chmod(work, 0o700)
+    run, results = {}, {}
+    try:
+        pay = os.path.join(work, "payload")
+        os.makedirs(os.path.join(pay, "plan"))
+        with open(os.path.join(pay, "plan", "selftest"), "w", encoding="utf-8") as fh:
+            fh.write("1\n")
+        payload = make_ext4(os.path.join(work, "payload.ext4"), pay, label="ms-payload")
+        scratch = make_ext4(os.path.join(work, "scratch.ext4"), size=256 << 20, label="ms-scratch")
+        vm = VM(fc, kernel, work, vcpus=vcpus, mem_mib=mem_mib, sandboxed=sandboxed,
+                drives=[Drive("rootfs", guest, True), Drive("payload", payload, True), Drive("scratch", scratch, False)])
+        run = vm.run(timeout)
+        names = ["started", "finished", "partitions.txt", "netdevs.txt", "isolation.txt", "memory-bomb.txt", "fork-bomb.txt"]
+        try:
+            for name, path in extract_files(scratch, "/results", names, os.path.join(work, "out"), sandboxed).items():
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    results[name] = fh.read(1 << 20)
+        except DiskError as exc:
+            run["results_error"] = str(exc)
+        with open(run["console"], encoding="utf-8", errors="replace") as fh:
+            run["console_tail"] = fh.read()[-4000:]
+    finally:
+        teardown = destroy(work, run.get("pid"))
+    probes = {}
+    for ln in results.get("isolation.txt", "").splitlines():
+        parts = ln.split(" ", 2)
+        if len(parts) >= 2 and parts[0] in SELF_TEST_PROBES:
+            probes[parts[0]] = {"passed": parts[1] == "PASS", "detail": parts[2] if len(parts) > 2 else ""}
+    for name in SELF_TEST_PROBES:
+        probes.setdefault(name, {"passed": False, "detail": "the probe did not report"})
+    checks = {f"probe: {k}": v for k, v in probes.items()}
+    checks["memory bomb contained"] = {
+        "passed": "memory-bomb.txt" in results and "finished" in results,
+        "detail": ("the guest's OOM killer stopped it and the agent carried on (" + results["memory-bomb.txt"].strip() + ")")
+        if "memory-bomb.txt" in results else "the agent did not survive the memory bomb"}
+    checks["fork bomb contained"] = {
+        "passed": "fork-bomb.txt" in results and bool(run.get("timed_out")) and teardown.get("process_gone", False),
+        "detail": f"the host killed the VM at its {timeout} s deadline" if run.get("timed_out")
+        else "the VM was not stopped by the host deadline"}
+    checks["nothing left afterwards"] = {"passed": bool(teardown.get("process_gone") and teardown.get("files_gone")),
+                                         "detail": f"VM process gone: {teardown.get('process_gone')}, "
+                                                   f"files deleted: {teardown.get('files_gone')}"}
+    reported = "isolation.txt" in results
+    return {
+        "schema_version": SCHEMA_VERSION, "engine": ENGINE, "kind": "isolation-self-test",
+        "result": "PASS" if all(c["passed"] for c in checks.values()) else "FAIL" if reported else "INCONCLUSIVE",
+        "checks": checks, "guest_rebuilt": guest_rebuilt, "teardown": teardown,
+        "vm": {k: v for k, v in run.items() if k != "console"} | {"vcpus": vcpus, "mem_mib": mem_mib, "network": "none"},
+    }

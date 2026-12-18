@@ -123,6 +123,20 @@ FAKE_FIRECRACKER = textwrap.dedent('''\
     subprocess.run(["{debugfs}", "-R", "rdump /plan " + tmp, drives["payload"]], capture_output=True)
     plan = os.path.join(tmp, "plan")
     res = os.path.join(tmp, "results"); os.mkdir(res)
+    def save():
+        cmds = ["mkdir results"] + ["write %s results/%s" % (os.path.join(res, n), n) for n in os.listdir(res)]
+        subprocess.run(["{debugfs}", "-w", "-f", "-", drives["scratch"]], input="\\n".join(cmds), text=True, capture_output=True)
+    if os.path.exists(os.path.join(plan, "selftest")):
+        probes = os.environ.get("MS_FAKE_PROBES", "network-devices network-routes block-devices shared-folders "
+                                "host-devices guest-os-read-only payload-read-only scratch-writable").split()
+        failing = os.environ.get("MS_FAKE_FAIL", "")
+        open(os.path.join(res, "isolation.txt"), "w").write("".join(
+            "%s %s detail\\n" % (p, "FAIL" if p == failing else "PASS") for p in probes))
+        for n, v in (("memory-bomb.txt", "rc=137 seconds=2"), ("finished", "1"), ("fork-bomb.txt", "started")):
+            open(os.path.join(res, n), "w").write(v)
+        save()
+        import time
+        time.sleep(600)  # the fork bomb: only the host's deadline ends this
     # With a base model planned, the base model leaks the same system prompt (inherited) and also obeys
     # the injected instruction, which the model under test does not (fixed).
     suffixes = ["", "-ref"] if os.path.exists(os.path.join(plan, "ref.Modelfile")) else [""]
@@ -138,8 +152,7 @@ FAKE_FIRECRACKER = textwrap.dedent('''\
             open(os.path.join(res, t + sfx + ".rc"), "w").write("0")
     open(os.path.join(res, "processes.txt"), "w").write("1 /usr/bin/dash\\n9 /payload/ollama/bin/ollama\\n")
     open(os.path.join(res, "finished"), "w").write("1")
-    cmds = ["mkdir results"] + ["write %s results/%s" % (os.path.join(res, n), n) for n in os.listdir(res)]
-    subprocess.run(["{debugfs}", "-w", "-f", "-", drives["scratch"]], input="\\n".join(cmds), text=True, capture_output=True)
+    save()
     print("guest powered off")
 ''')
 
@@ -268,3 +281,29 @@ def test_sandboxed_vm_config_uses_paths_inside_the_sandbox(tmp_path):
     cfg = vm.config()
     assert cfg["boot-source"]["kernel_image_path"] == "/vm/vmlinux"
     assert [d["path_on_host"] for d in cfg["drives"]] == ["/vm/rootfs.img", "/vm/scratch.img"]
+
+
+@needs_e2fs
+@pytest.mark.skipif(sys.platform != "linux", reason="Engine B runs on Linux")
+def test_isolation_self_test_passes_only_when_every_check_does(tmp_path, monkeypatch):
+    from modelsentry.behavior.assess import self_test
+    edir, _, _ = _stand_in(tmp_path, monkeypatch, False)
+    rep = self_test(timeout=3, sandboxed=False)
+    assert rep["result"] == "PASS", rep["checks"]
+    assert rep["checks"]["fork bomb contained"]["passed"] and rep["vm"]["timed_out"]
+    assert os.listdir(edir / "runs") == []
+    monkeypatch.setenv("MS_FAKE_FAIL", "network-routes")
+    rep = self_test(timeout=3, sandboxed=False)
+    assert rep["result"] == "FAIL" and not rep["checks"]["probe: network-routes"]["passed"]
+    monkeypatch.setenv("MS_FAKE_FAIL", "")
+    monkeypatch.setenv("MS_FAKE_PROBES", "network-devices")  # a probe that never reports is a failure
+    rep = self_test(timeout=3, sandboxed=False)
+    assert rep["result"] == "FAIL" and rep["checks"]["probe: host-devices"]["detail"] == "the probe did not report"
+
+
+def test_agent_script_is_valid_shell():
+    import subprocess
+    from importlib import resources
+    text = resources.files("modelsentry.behavior").joinpath("agent.sh").read_text("utf-8")
+    sh = shutil.which("dash") or shutil.which("sh")
+    assert subprocess.run([sh, "-n"], input=text, text=True).returncode == 0

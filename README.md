@@ -271,6 +271,7 @@ inside a disposable Firecracker micro-VM with no network device (Linux with KVM 
 bash fc-smoke.sh                     # once: downloads Firecracker, a guest kernel and image to ~/engine-b
 sudo apt install squashfs-tools bubblewrap   # once
 modelsentry behave --setup           # once: builds the guest OS image
+modelsentry behave --self-test       # checks the VM's isolation from the inside (about 90 s)
 modelsentry behave model.gguf --json behave.json
 modelsentry behave finetune.gguf --baseline base.gguf   # say which findings the changes introduced
 ```

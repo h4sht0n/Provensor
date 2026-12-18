@@ -330,6 +330,9 @@ def build_parser() -> argparse.ArgumentParser:
                                       "(Linux with KVM; experimental).")
     p.add_argument("model", nargs="?", help="GGUF model file.")
     p.add_argument("--setup", action="store_true", help="Build the guest OS image once (needs unsquashfs and mkfs.ext4).")
+    p.add_argument("--self-test", action="store_true",
+                   help="Check the VM's isolation from the inside, with no model: network, host files and devices, "
+                        "read-only disks, a memory bomb and a fork bomb. Takes about 90 seconds.")
     p.add_argument("--vcpus", type=int, default=4, help="Virtual CPUs for the VM (default: 4).")
     p.add_argument("--mem-mib", type=int, help="VM memory in MiB (default: 1.5 times the model size plus 2 GiB).")
     p.add_argument("--timeout", type=int, default=1800, help="Seconds before the VM is killed (default: 1800).")
@@ -362,6 +365,8 @@ def _cmd_behave(args) -> int:
         if args.setup:
             print(f"Guest OS image written to {setup_guest(engine_dir())}")
             return 0
+        if args.self_test:
+            return _self_test(args)
         if not args.model:
             print("Name a GGUF model file, or use --setup.", file=sys.stderr)
             return 1
@@ -419,6 +424,30 @@ def _cmd_behave(args) -> int:
             json.dump(rep, fh, indent=2)
         print(f"Report: {args.json}")
     return {"Clean": 0, "Inconclusive": 3}.get(rep["verdict"], 2)
+
+
+def _self_test(args) -> int:
+    from .behavior.assess import self_test
+    print("Booting a VM with no model to test its isolation from the inside. The fork bomb at the end runs until "
+          "the host kills the VM, so this takes about 90 seconds...")
+    rep = self_test(vcpus=min(args.vcpus, 2), sandboxed=not args.no_sandbox)
+    if rep["guest_rebuilt"]:
+        print("The guest OS image was rebuilt first, because the in-VM agent changed.")
+    vm = rep["vm"]
+    print(f"VMM sandbox: {vm.get('vmm_sandbox', '?')}")
+    print(f"Host limits: {vm.get('resource_limits', '?')}")
+    for name, c in rep["checks"].items():
+        print(f"  [{'PASS' if c['passed'] else 'FAIL'}] {name}: {safe(c['detail'], 200)}")
+    print(f"\nIsolation self-test: {rep['result']}")
+    if rep["result"] != "PASS":
+        print("Last console lines:")
+        for ln in vm.get("console_tail", "").splitlines()[-25:]:
+            print("  " + safe(ln, 300))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(rep, fh, indent=2)
+        print(f"Report: {args.json}")
+    return {"PASS": 0, "INCONCLUSIVE": 3}.get(rep["result"], 2)
 
 
 def main(argv=None) -> int:
