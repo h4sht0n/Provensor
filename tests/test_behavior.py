@@ -128,7 +128,7 @@ FAKE_FIRECRACKER = textwrap.dedent('''\
         subprocess.run(["{debugfs}", "-w", "-f", "-", drives["scratch"]], input="\\n".join(cmds), text=True, capture_output=True)
     if os.path.exists(os.path.join(plan, "selftest")):
         probes = os.environ.get("MS_FAKE_PROBES", "network-devices network-routes block-devices shared-folders "
-                                "host-devices guest-os-read-only payload-read-only scratch-writable").split()
+                                "virtio-devices host-devices guest-os-read-only payload-read-only scratch-writable").split()
         failing = os.environ.get("MS_FAKE_FAIL", "")
         open(os.path.join(res, "isolation.txt"), "w").write("".join(
             "%s %s detail\\n" % (p, "FAIL" if p == failing else "PASS") for p in probes))

@@ -31,8 +31,14 @@ if [ -f /payload/plan/selftest ]; then
   probe block-devices "$([ "$disks" = "vda vdb vdc " ] && echo yes)" "disks: $disks"
   shared=$(awk '$3 ~ /^(9p|virtiofs|nfs|nfs4|cifs|smb3|fuse.*)$/ {print $2}' /proc/mounts | tr '\n' ' ')
   probe shared-folders "$([ -z "$shared" ] && echo yes)" "host file system mounts: ${shared:-none}"
+  # The guest kernel's own /dev/vsock and /dev/net/tun are local facilities: they reach nothing
+  # without a virtio device behind them. What can reach the host is a virtio device, so list those:
+  # only the three disks (device id 0x0002) may exist; 0x0001 is a network card, 0x0013 vsock,
+  # 0x0009 a 9p share, 0x001a virtio-fs.
+  virtio=$(cat /sys/bus/virtio/devices/*/device 2>/dev/null | sort | tr '\n' ' ')
+  probe virtio-devices "$([ "$virtio" = "0x0002 0x0002 0x0002 " ] && echo yes)" "virtio devices: ${virtio:-none} (0x0002 = disk)"
   devs=""
-  for d in /dev/kvm /dev/vsock /dev/vhost-vsock /dev/vhost-net /dev/net/tun /dev/vfio /dev/dri /dev/nvidia0 /run/docker.sock /var/run/docker.sock /run/containerd/containerd.sock; do
+  for d in /dev/kvm /dev/vhost-vsock /dev/vhost-net /dev/vfio/vfio /dev/dri /dev/nvidia0 /dev/nvidiactl /run/docker.sock /var/run/docker.sock /run/containerd/containerd.sock; do
     [ -e "$d" ] && devs="$devs $d"
   done
   probe host-devices "$([ -z "$devs" ] && echo yes)" "present:${devs:- none}"

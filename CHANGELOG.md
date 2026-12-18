@@ -30,6 +30,11 @@
   3 inconclusive.
 
 ### Fixed
+- The isolation self-test failed on the guest kernel's own `/dev/vsock` and `/dev/net/tun`, which
+  exist in every guest and reach nothing on their own. It now checks what can reach the host: the
+  virtio devices, which must be exactly the three disks (no network card, vsock, 9p or virtio-fs
+  device). It still fails on host devices such as `/dev/kvm`, vhost, VFIO, GPUs or container sockets.
+  The console dump is only printed when the test could not report.
 - Four false positives seen when scanning a real Ollama library:
   - Llama 4 style templates that check whether `strftime_now` exists before printing today's date were
     reported as date-dependent ("time bomb"). Asking whether the clock exists is not a condition on the
