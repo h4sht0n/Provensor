@@ -241,7 +241,7 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
     }
 
 
-SELF_TEST_PROBES = ("network-devices", "network-routes", "block-devices", "shared-folders", "host-devices",
+SELF_TEST_PROBES = ("network-devices", "network-routes", "block-devices", "shared-folders", "virtio-devices", "host-devices",
                     "guest-os-read-only", "payload-read-only", "scratch-writable")
 
 

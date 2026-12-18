@@ -459,7 +459,7 @@ def _self_test(args) -> int:
     for name, c in rep["checks"].items():
         print(f"  [{'PASS' if c['passed'] else 'FAIL'}] {name}: {safe(c['detail'], 200)}")
     print(f"\nIsolation self-test: {rep['result']}")
-    if rep["result"] != "PASS":
+    if rep["result"] == "INCONCLUSIVE":
         print("Last console lines:")
         for ln in vm.get("console_tail", "").splitlines()[-25:]:
             print("  " + safe(ln, 300))
