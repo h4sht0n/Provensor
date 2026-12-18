@@ -3,6 +3,7 @@ escaped before it is printed or embedded."""
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
@@ -83,9 +84,21 @@ def file_actions(rep) -> list:
     return out
 
 
+def ensure_report_id(scan) -> str:
+    """A short identifier that ties the HTML, JSON and PDF of one scan together."""
+    if not scan.report_id:
+        h = hashlib.sha256(f"{scan.started}|{scan.seconds}|{scan.targets}".encode())
+        for r in scan.files:
+            h.update(f"{r.path}|{r.sha256}|{r.verdict}|{len(r.findings)}".encode())
+        day = scan.started[:10].replace("-", "")
+        scan.report_id = f"MS-{day}-{h.hexdigest()[:8].upper()}"
+    return scan.report_id
+
+
 def to_dict(scan) -> dict:
     return {
-        "tool": TOOL, "version": VERSION, "started": scan.started, "seconds": round(scan.seconds, 2),
+        "tool": TOOL, "version": VERSION, "report_id": ensure_report_id(scan), "environment": scan.environment,
+        "suppression": scan.suppression, "started": scan.started, "seconds": round(scan.seconds, 2),
         "targets": scan.targets, "deep": scan.deep, "strict": scan.strict, "verdict": scan.verdict,
         "counts": scan.counts(), "source": scan.meta, "quarantined": scan.quarantined,
         "files": [{
@@ -93,6 +106,7 @@ def to_dict(scan) -> dict:
             "verdict": r.verdict, "error": r.error, "info": r.info, "seconds": round(r.seconds, 2),
             "checks": [{"id": c.id, "title": c.title, "status": c.status, "note": c.note} for c in r.checks.values()],
             "findings": [vars(f) for f in r.findings],
+            "suppressed_findings": r.suppressed,
             "recommended_actions": file_actions(r),
         } for r in scan.files],
         "ignored": [{"path": p, "reason": why} for p, why in scan.ignored],
@@ -113,7 +127,10 @@ def render_text(scan, verbose: bool = False, color: bool = False) -> str:
             lines.append(f"{k}: {safe(v, 300)}")
     if scan.meta:
         lines.append("")
+    passed = [r for r in scan.files if r.verdict == "PASS"]
     for r in scan.files:
+        if r.verdict == "PASS" and not verbose:
+            continue
         name = safe(r.path, 300) + (f"  ({safe(r.label, 80)})" if r.label else "")
         lines.append(f"{badge(r.verdict)} {name}")
         st = [c.status for c in r.checks.values()]
@@ -137,8 +154,16 @@ def render_text(scan, verbose: bool = False, color: bool = False) -> str:
         for a in file_actions(r)[:3] if r.verdict not in ("PASS",) else []:
             lines.append(f"    > {a}")
         lines.append("")
+    if passed and not verbose:
+        lines.append(f"{len(passed)} file(s) passed every check (listed in the report; -v prints them here).")
     if scan.ignored:
-        lines.append(f"{len(scan.ignored)} file(s) were not model artifacts and were skipped (listed in the report).")
+        lines.append(f"{len(scan.ignored)} file(s) or folder(s) were not model artifacts and were skipped (listed in the report).")
+    sup = scan.suppression.get("findings suppressed", 0) if scan.suppression else 0
+    if sup:
+        lines.append(f"{sup} finding(s) were suppressed by the suppression file (listed in the report).")
+    if scan.suppression.get("critical findings not suppressed"):
+        lines.append(f"{scan.suppression['critical findings not suppressed']} critical finding(s) matched a suppression "
+                     "but were kept: critical findings cannot be suppressed.")
     c = scan.counts()
     lines.append(f"Overall: {badge(scan.verdict)}  " + "  ".join(f"{k}={v}" for k, v in c.items() if v)
                  + f"  ({len(scan.files)} file(s), {scan.seconds:.1f}s)")
@@ -186,13 +211,17 @@ def render_html(scan) -> str:
          "<meta name='viewport' content='width=device-width,initial-scale=1'>",
          f"<title>{TOOL} report: {scan.verdict}</title><style>{_CSS}</style></head><body><main>",
          "<h1>Model security scan report</h1>",
-         f"<p class='mut'>{TOOL} {VERSION} &middot; {_e(scan.started)} &middot; {len(scan.files)} file(s) in "
+         f"<p class='mut'>Report {_e(ensure_report_id(scan))} &middot; {TOOL} {VERSION} &middot; {_e(scan.started)} &middot; {len(scan.files)} file(s) in "
          f"{scan.seconds:.1f}s &middot; full-file pass {'on' if scan.deep else 'off'} &middot; strict mode {'on' if scan.strict else 'off'}</p>",
          f"<div class='card'><div class='hero'><span class='b {scan.verdict}'>{scan.verdict}</span>"
          f"<div><strong>{_e(VERDICT_TEXT[scan.verdict])}</strong><div class='counts mut'>"
          + "".join(f"<span>{k}: {v}</span>" for k, v in c.items() if v) + "</div></div></div>",
          "<p class='mut'>Scanned: " + ", ".join(f"<code>{_e(safe(t, 200))}</code>" for t in scan.targets) + "</p></div>"]
 
+    if scan.environment:
+        o.append("<h2>Scan details</h2><div class='card'><table>" + "".join(
+            f"<tr><th style='width:220px'>{_e(k)}</th><td>{_e(safe(v, 300))}</td></tr>"
+            for k, v in scan.environment.items()) + "</table></div>")
     if scan.meta:
         o.append("<h2>Source</h2><div class='card'><table>" + "".join(
             f"<tr><th style='width:220px'>{_e(k)}</th><td>{_e(safe(v, 400))}</td></tr>"
@@ -237,6 +266,13 @@ def render_html(scan) -> str:
                      + (f"<div class='rec mut'>What to do: {_code_ticks(f.recommendation)}</div>"
                         if f.recommendation and f.severity != "info" else "")
                      + f"<div class='mut' style='font-size:12px'>check: {_e(f.check)}</div></div>")
+        if r.suppressed:
+            o.append(f"<h3>Suppressed findings ({len(r.suppressed)})</h3>")
+            for f in r.suppressed:
+                o.append(f"<div class='f low'><span class='b info'>SUPPRESSED</span> <strong>{_e(f['title'])}</strong> "
+                         f"<span class='mut'>({_e(f['severity'])}, check {_e(f['check'])})</span>"
+                         f"<div class='mut'>Reason: {_e(safe(f['reason'], 300))}"
+                         + (f" &middot; expires {_e(f['expires'])}" if f.get("expires") else "") + "</div></div>")
         o.append(f"<h3>Security checks performed ({len(r.checks)})</h3>")
         if r.checks:
             o.append("<table><tr><th style='width:110px'>Result</th><th>Check</th><th>Note</th></tr>" + "".join(
@@ -279,11 +315,23 @@ def render_sarif(scan) -> dict:
     }
 
 
-def write_reports(scan, directory: str, stem: str) -> dict:
+def write_reports(scan, directory: str, stem: str, formats=("html", "json", "pdf"), paper: str = "letter") -> dict:
+    """Writes the requested report formats. Returns {format: path}, or {format: error text} as "error:<fmt>"."""
     os.makedirs(directory, exist_ok=True)
-    paths = {"html": os.path.join(directory, stem + ".html"), "json": os.path.join(directory, stem + ".json")}
-    with open(paths["html"], "w", encoding="utf-8") as fh:
-        fh.write(render_html(scan))
-    with open(paths["json"], "w", encoding="utf-8") as fh:
-        json.dump(to_dict(scan), fh, indent=2, ensure_ascii=True)
+    ensure_report_id(scan)
+    paths = {}
+    if "html" in formats:
+        paths["html"] = os.path.join(directory, stem + ".html")
+        with open(paths["html"], "w", encoding="utf-8") as fh:
+            fh.write(render_html(scan))
+    if "json" in formats:
+        paths["json"] = os.path.join(directory, stem + ".json")
+        with open(paths["json"], "w", encoding="utf-8") as fh:
+            json.dump(to_dict(scan), fh, indent=2, ensure_ascii=True)
+    if "pdf" in formats:
+        from .report_pdf import PDFUnavailable, render_pdf
+        try:
+            paths["pdf"] = render_pdf(scan, os.path.join(directory, stem + ".pdf"), paper)
+        except PDFUnavailable as exc:
+            paths["error:pdf"] = str(exc)
     return paths

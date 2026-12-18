@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import datetime
+import getpass
 import hashlib
 import json
+import multiprocessing
 import os
+import platform
 import re
+import signal
+import socket
+import sys
 import time
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 
-from . import fmt_gguf, fmt_other, fmt_pickle
+from . import fmt_gguf, fmt_other, fmt_pickle, progress
 from .core import SEV_RANK, VERDICT_RANK, FileReport, open_regular, safe, stream_scan
 from .textrules import apply_text
 
@@ -24,7 +31,7 @@ IGNORE_EXT = {".md", ".txt", ".rst", ".gitattributes", ".gitignore", ".png", ".j
               ".webp", ".pdf", ".csv", ".tsv", ".toml", ".cfg", ".ini", ".lock", ".log", ".html", ".css",
               ".vocab", ".merges", ".license", ".sha256"}
 IGNORE_NAMES = {"license", "notice", "readme", ".ds_store", "copying"}
-SKIP_DIRS = {".git", "__pycache__", "node_modules", ".cache"}
+SKIP_DIRS = {".git", "__pycache__"}
 FORMAT_NAMES = {
     "gguf": "GGUF model", "safetensors": "Safetensors", "pickle": "Python pickle", "torch-zip": "PyTorch checkpoint",
     "npz": "NumPy archive", "npy": "NumPy array", "keras": "Keras archive", "zip": "ZIP archive",
@@ -56,6 +63,9 @@ class Scan:
     strict: bool = False
     meta: dict = field(default_factory=dict)
     quarantined: list = field(default_factory=list)
+    environment: dict = field(default_factory=dict)
+    report_id: str = ""
+    suppression: dict = field(default_factory=dict)
 
     @property
     def verdict(self) -> str:
@@ -149,7 +159,9 @@ def _generic(rep: FileReport, f, size: int, opts: Options, expect_sha: str | Non
         if sigs:
             rep.declare("generic.embedded_exec")
         h = hashlib.sha256()
+        progress.phase("full-file pass", size)
         _, _, hits = stream_scan(f, 0, size, hasher=h, sigs=sigs, sig_limit=getattr(rep, "_sig_limit", None))
+        progress.flush()
         rep.sha256 = h.hexdigest()
         for off, label in hits[:10]:
             rep.add("generic.embedded_exec", "high", f"{label} embedded in the file",
@@ -188,7 +200,7 @@ def scan_stream(rep: FileReport, f, size: int, name: str, path: str, opts: Optio
     rep.size = size
     f.seek(0)
     head = f.read(64)
-    rep.format = hint or detect(name, head, size)
+    rep.format = "ignored" if size == 0 and not hint else hint or detect(name, head, size)
     if rep.format == "ignored":
         is_text = b"\x00" not in head
         if not (opts.strict and is_text and size > 0):
@@ -227,40 +239,151 @@ def scan_file(path: str, opts: Options, label: str = "", expect_sha: str | None 
         return scan_stream(rep, f, size, os.path.basename(path), path, opts, expect_sha, hint)
 
 
-def _walk(root: str):
+def _walk(root: str, skipped: list | None = None):
     for base, dirs, files in os.walk(root):
+        for d in sorted(dirs):
+            if d in SKIP_DIRS and skipped is not None:
+                skipped.append((os.path.join(base, d), "folder skipped (version-control or Python cache data)"))
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         for name in sorted(files):
             yield os.path.join(base, name)
 
 
-def _run(targets: list, opts: Options, shown: list) -> Scan:
+def environment(opts: Options, jobs: int) -> dict:
+    """Who ran the scan, where, and with which settings. Recorded in every report for audit."""
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = "unknown"
+    return {
+        "host": socket.gethostname(), "user": user,
+        "system": f"{platform.system()} {platform.release()} ({platform.machine()})",
+        "python": platform.python_version(), "parallel jobs": jobs,
+        "full-file pass": "on" if opts.deep else "off", "strict mode": "on" if opts.strict else "off",
+        "template baseline": opts.base_label or "none",
+    }
+
+
+def _size(path: str) -> int:
+    try:
+        return os.stat(path).st_size
+    except OSError:
+        return 0
+
+
+def _scan_target(slot: int, t: dict, opts: Options, emit) -> FileReport:
+    tok = progress.activate(progress.FileProgress(emit, slot))
+    try:
+        return scan_file(t["path"], opts, t.get("label", ""), t.get("sha"), t.get("hint"))
+    finally:
+        progress.deactivate(tok)
+
+
+_QUEUE = None
+
+
+def _init_worker(q) -> None:
+    global _QUEUE
+    _QUEUE = q
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # the main process handles Ctrl+C
+
+
+def _worker(slot: int, t: dict, opts: Options) -> FileReport:
+    _QUEUE.put(("start", slot))
+    return _scan_target(slot, t, opts, lambda s, f, n: _QUEUE.put(("upd", s, f, n)))
+
+
+def _drain(q, sink) -> None:
+    while True:
+        try:
+            msg = q.get_nowait()
+        except Exception:
+            return
+        if msg[0] == "start":
+            sink.start(msg[1])
+        else:
+            sink.update(msg[1], msg[2], msg[3])
+
+
+def _failed(t: dict, exc: BaseException) -> FileReport:
+    rep = FileReport(path=t["path"], label=t.get("label", ""), format="unreadable")
+    rep.error = f"the scanner process stopped while analysing this file ({type(exc).__name__})"
+    return rep.finalize()
+
+
+def _parallel(items: list, opts: Options, jobs: int, sink) -> list:
+    ctx = multiprocessing.get_context("spawn")  # the same behaviour on Linux, macOS and Windows
+    q = ctx.Queue()
+    results: list = [None] * len(items)
+    ex = ProcessPoolExecutor(max_workers=jobs, mp_context=ctx, initializer=_init_worker, initargs=(q,))
+    try:
+        futures = {ex.submit(_worker, i, t, opts): i for i, t in enumerate(items)}
+        pending = set(futures)
+        while pending:
+            done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+            _drain(q, sink)
+            for fu in done:
+                i = futures[fu]
+                try:
+                    rep = fu.result()
+                except Exception as exc:  # a worker that dies must not turn into a missing file
+                    rep = _failed(items[i], exc)
+                results[i] = rep
+                sink.finish(i, None if rep.format == "ignored" else rep.verdict)
+        _drain(q, sink)
+    except BaseException:
+        for p in list(getattr(ex, "_processes", {}).values()):
+            p.terminate()
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise
+    ex.shutdown(wait=True)
+    return results
+
+
+def _run(targets: list, opts: Options, shown: list, jobs: int = 1, sink=None, skipped=()) -> Scan:
     scan = Scan(started=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
                 deep=opts.deep, strict=opts.strict, targets=shown)
+    scan.environment = environment(opts, jobs)
+    scan.ignored.extend(skipped)
+    sink = sink or progress.NullSink()
     t0 = time.monotonic()
-    seen: set = set()
+    items, seen = [], set()
     for t in targets:
         real = os.path.realpath(t["path"])
-        if real in seen:
-            continue
-        seen.add(real)
-        rep = scan_file(t["path"], opts, t.get("label", ""), t.get("sha"), t.get("hint"))
+        if real not in seen:
+            seen.add(real)
+            items.append(t)
+    sink.begin([(t.get("label") or t["path"], _size(t["path"])) for t in items])
+    try:
+        if jobs > 1 and len(items) > 1:
+            results = _parallel(items, opts, min(jobs, len(items)), sink)
+        else:
+            results = []
+            for i, t in enumerate(items):
+                sink.start(i)
+                rep = _scan_target(i, t, opts, sink.update)
+                results.append(rep)
+                sink.finish(i, None if rep.format == "ignored" else rep.verdict)
+    finally:
+        sink.end()
+    for t, rep in zip(items, results):
         if rep.format == "ignored":
-            scan.ignored.append((t["path"], "not a model artifact (documentation, image or plain text)"))
+            scan.ignored.append((t["path"], "empty file" if rep.size == 0 else
+                                 "not a model artifact (documentation, image or plain text)"))
         else:
             scan.files.append(rep)
     scan.seconds = time.monotonic() - t0
     return scan
 
 
-def scan_paths(paths: list, opts: Options, expect_sha: str | None = None) -> Scan:
-    targets = []
+def scan_paths(paths: list, opts: Options, expect_sha: str | None = None, jobs: int = 1, sink=None) -> Scan:
+    targets, skipped = [], []
     for p in paths:
         if os.path.isdir(p):
-            targets += [{"path": x} for x in _walk(p)]
+            targets += [{"path": x} for x in _walk(p, skipped)]
         else:
             targets.append({"path": p, "sha": expect_sha})
-    return _run(targets, opts, list(paths))
+    return _run(targets, opts, list(paths), jobs, sink, skipped)
 
 
 # ---------------------------------------------------------------- installed models
@@ -325,12 +448,33 @@ def ollama_targets(root: str) -> list:
     return out
 
 
-def scan_installed(opts: Options) -> Scan:
-    targets, shown = [], []
+def hf_cache_targets(root: str, skipped: list | None = None) -> list:
+    """Files of a Hugging Face cache, named after the repository they belong to. Files reached through
+    a snapshot come first; anything else (blobs no snapshot refers to) is still scanned afterwards."""
+    out = []
+    for entry in sorted(os.listdir(root)):
+        snaps = os.path.join(root, entry, "snapshots")
+        if not os.path.isdir(snaps):
+            continue
+        m = re.match(r"(models|datasets|spaces)--(.+)\Z", entry)
+        name = m.group(2).replace("--", "/") if m else entry
+        for p in _walk(snaps, skipped):
+            rel = os.path.relpath(p, snaps).split(os.sep, 1)
+            out.append({"path": p, "label": f"Hugging Face {name}: {rel[-1]}"})
+    for p in _walk(root, skipped):
+        out.append({"path": p, "label": "Hugging Face cache, file outside any snapshot: " + os.path.relpath(p, root)})
+    return out
+
+
+def scan_installed(opts: Options, jobs: int = 1, sink=None) -> Scan:
+    targets, shown, skipped = [], [], []
     for root in ollama_roots():
         shown.append(f"Ollama: {root}")
         targets += ollama_targets(root)
     for app, root in app_roots():
         shown.append(f"{app}: {root}")
-        targets += [{"path": p, "label": app} for p in _walk(root)]
-    return _run(targets, opts, shown)
+        if app == "Hugging Face cache":
+            targets += hf_cache_targets(root, skipped)
+        else:
+            targets += [{"path": p, "label": f"{app}: {os.path.relpath(p, root)}"} for p in _walk(root, skipped)]
+    return _run(targets, opts, shown, jobs, sink, skipped)

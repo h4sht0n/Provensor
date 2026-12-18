@@ -9,7 +9,14 @@ import stat
 import unicodedata
 from dataclasses import dataclass, field
 
-VERSION = "0.2.0"
+from . import progress
+
+try:
+    import numpy as _np
+except Exception:  # pragma: no cover - numpy is a dependency, this is only a fallback
+    _np = None
+
+VERSION = "0.3.0"
 TOOL = "modelsentry"
 
 SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -183,6 +190,7 @@ class Check:
     title: str
     status: str = "pass"  # pass | finding | partial | not_run
     note: str = ""
+    flag: str = ""  # partial | not_run, kept even when a finding sets the status
 
 
 @dataclass
@@ -199,6 +207,7 @@ class FileReport:
     error: str | None = None
     sanitizer: str = ""  # "gguf" | "torch" | ""
     seconds: float = 0.0
+    suppressed: list = field(default_factory=list)
 
     def declare(self, *ids: str) -> None:
         for i in ids:
@@ -219,6 +228,8 @@ class FileReport:
     def _mark(self, check: str, status: str, note: str) -> None:
         self.declare(check)
         c = self.checks[check]
+        if c.flag != "not_run":
+            c.flag = status
         if c.status == "pass":
             c.status = status
         c.note = (c.note + "; " + note) if c.note and note not in c.note else (c.note or note)
@@ -272,30 +283,68 @@ def _find_all(buf: bytes, pat: bytes, cap: int = 200000):
         i = buf.find(pat, i + 1)
 
 
+_FIRST_BYTES = (b"M", b"\x7f", b"\xcf", b"\xce", b"\xfe", b"P", b"#")
+_LUT = None
+
+
+class _Finder:
+    """Finds the offsets of several short byte patterns in one buffer. With numpy, one pass marks
+    every position whose byte could start any pattern; each pattern then only checks those."""
+
+    def __init__(self, buf):
+        self.buf = buf
+        self.fast = _np is not None and len(buf) >= 65536
+        if self.fast:
+            global _LUT
+            if _LUT is None:
+                _LUT = _np.zeros(256, dtype=bool)
+                for c in _FIRST_BYTES:
+                    _LUT[c[0]] = True
+            self.a = _np.frombuffer(buf, dtype=_np.uint8)
+            self.cand = _np.flatnonzero(_LUT[self.a])
+
+    def find(self, magic: bytes, cap: int = 200000) -> list:
+        if not self.fast:
+            return list(_find_all(self.buf, magic, cap))
+        a, n = self.a, len(magic)
+        idx = self.cand[self.a[self.cand] == magic[0]]
+        idx = idx[idx <= len(a) - n]
+        for k in range(1, n):
+            if not len(idx):
+                break
+            idx = idx[a[idx + k] == magic[k]]
+        return idx[:cap].tolist()
+
+
+def _positions(buf, magic: bytes, cap: int = 200000) -> list:
+    return _Finder(buf).find(magic, cap)
+
+
 def exe_signatures(buf: bytes, base: int = 0, scripts: bool = False) -> list:
     """Offsets and names of executable or archive headers in `buf`. Every signature is validated
     beyond its magic bytes, so random weight data does not match by chance."""
     hits = []
     n = len(buf)
-    for i in _find_all(buf, b"MZ"):
+    fd = _Finder(buf)
+    for i in fd.find(b"MZ"):
         if i + 64 <= n:
             off = int.from_bytes(buf[i + 60 : i + 64], "little")
             if 0x40 <= off <= 0x1000 and buf[i + off : i + off + 4] == b"PE\x00\x00":
                 hits.append((base + i, "Windows executable (PE)"))
-    for i in _find_all(buf, b"\x7fELF"):
+    for i in fd.find(b"\x7fELF"):
         if i + 20 <= n and buf[i + 4] in (1, 2) and buf[i + 5] in (1, 2) and buf[i + 6] == 1:
             etype = int.from_bytes(buf[i + 16 : i + 18], "little" if buf[i + 5] == 1 else "big")
             if 1 <= etype <= 4:
                 hits.append((base + i, "Linux executable (ELF)"))
     for magic in _MACHO:
         order = "little" if magic[0] in (0xCF, 0xCE) else "big"
-        for i in _find_all(buf, magic):
+        for i in fd.find(magic):
             if i + 16 <= n:
                 cpu = int.from_bytes(buf[i + 4 : i + 8], order)
                 ftype = int.from_bytes(buf[i + 12 : i + 16], order)
                 if cpu in _CPUS and 1 <= ftype <= 12:
                     hits.append((base + i, "macOS executable (Mach-O)"))
-    for i in _find_all(buf, b"PK\x03\x04"):
+    for i in fd.find(b"PK\x03\x04"):
         if i + 30 <= n and buf[i + 4] <= 63 and buf[i + 5] == 0:
             method = int.from_bytes(buf[i + 8 : i + 10], "little")
             nlen = int.from_bytes(buf[i + 26 : i + 28], "little")
@@ -307,7 +356,7 @@ def exe_signatures(buf: bytes, base: int = 0, scripts: bool = False) -> list:
                 hits.append((base + i, "ZIP archive entry"))
     if scripts:
         for pat in (b"#!/bin/", b"#!/usr/bin/"):
-            for i in _find_all(buf, pat, 50):
+            for i in fd.find(pat, 50):
                 hits.append((base + i, "script with shebang line"))
     return sorted(set(hits))
 
@@ -323,6 +372,7 @@ def stream_scan(f, start: int, length: int, hasher=None, sigs: bool = True, scri
         if not b:
             break
         remaining -= len(b)
+        progress.advance(len(b))
         if hasher is not None:
             hasher.update(b)
         nonzero += len(b) - b.count(0)
