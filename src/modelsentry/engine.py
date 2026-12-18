@@ -1,0 +1,336 @@
+"""Format detection, per-file scan pipeline, directory walking and discovery of installed models."""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, field, replace
+
+from . import fmt_gguf, fmt_other, fmt_pickle
+from .core import SEV_RANK, VERDICT_RANK, FileReport, open_regular, safe, stream_scan
+from .textrules import apply_text
+
+ZIP_FORMATS = {"zip", "torch-zip", "keras", "npz"}
+TEXT_FORMATS = {"json", "jinja", "python", "yaml", "modelfile", "ollama-template", "ollama-system", "document"}
+MMAP_FORMATS = {"onnx", "hdf5", "tf-pb"}
+_IMAGE_MAGIC = {".png": b"\x89PNG", ".jpg": b"\xff\xd8", ".jpeg": b"\xff\xd8", ".gif": b"GIF8", ".webp": b"RIFF", ".pdf": b"%PDF"}
+DEEP_SIG_FORMATS = {"gguf", "safetensors", "npy", "hdf5", "onnx", "tf-pb"}
+PICKLE_EXT = {".pkl", ".pickle", ".pt", ".pth", ".bin", ".ckpt", ".joblib", ".dill", ".sav", ".p"}
+IGNORE_EXT = {".md", ".txt", ".rst", ".gitattributes", ".gitignore", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+              ".webp", ".pdf", ".csv", ".tsv", ".toml", ".cfg", ".ini", ".lock", ".log", ".html", ".css",
+              ".vocab", ".merges", ".license", ".sha256"}
+IGNORE_NAMES = {"license", "notice", "readme", ".ds_store", "copying"}
+SKIP_DIRS = {".git", "__pycache__", "node_modules", ".cache"}
+FORMAT_NAMES = {
+    "gguf": "GGUF model", "safetensors": "Safetensors", "pickle": "Python pickle", "torch-zip": "PyTorch checkpoint",
+    "npz": "NumPy archive", "npy": "NumPy array", "keras": "Keras archive", "zip": "ZIP archive",
+    "hdf5": "HDF5 / Keras H5", "onnx": "ONNX model", "tf-pb": "TensorFlow graph", "json": "JSON config",
+    "jinja": "Chat template", "python": "Python source", "yaml": "YAML", "modelfile": "Ollama Modelfile",
+    "ollama-template": "Ollama template", "ollama-system": "Ollama system prompt", "unknown": "Unrecognised",
+    "document": "Documentation",
+    "unreadable": "Unreadable",
+}
+
+
+@dataclass
+class Options:
+    deep: bool = True
+    strict: bool = False  # fail closed: anything not positively verified is not PASS
+    remote: bool = False  # the file is read over HTTP range requests
+    base_templates: list | None = None  # normalised templates of the original model
+    base_label: str = ""
+
+
+@dataclass
+class Scan:
+    files: list = field(default_factory=list)
+    ignored: list = field(default_factory=list)  # (path, reason)
+    targets: list = field(default_factory=list)
+    started: str = ""
+    seconds: float = 0.0
+    deep: bool = True
+    strict: bool = False
+    meta: dict = field(default_factory=dict)
+    quarantined: list = field(default_factory=list)
+
+    @property
+    def verdict(self) -> str:
+        if not self.files:
+            return "UNSUPPORTED"
+        return max((f.verdict for f in self.files), key=VERDICT_RANK.get)
+
+    def counts(self) -> dict:
+        out = dict.fromkeys(VERDICT_RANK, 0)
+        for f in self.files:
+            out[f.verdict] += 1
+        return out
+
+
+def detect(name: str, head: bytes, size: int) -> str:
+    """The format of a file, from its content first and its name second."""
+    low = name.lower()
+    ext = os.path.splitext(low)[1]
+    if head[:4] == b"GGUF":
+        return "gguf"
+    if head[:4] in (b"PK\x03\x04", b"PK\x05\x06"):
+        return "zip"
+    if head[:6] == b"\x93NUMPY":
+        return "npy"
+    if head[:8] == b"\x89HDF\r\n\x1a\n":
+        return "hdf5"
+    if len(head) >= 9 and head[8:9] == b"{" and 2 <= int.from_bytes(head[:8], "little") <= size - 8:
+        return "safetensors"
+    if len(head) >= 2 and head[0] == 0x80 and 2 <= head[1] <= 5:
+        return "pickle"
+    by_ext = {".safetensors": "safetensors", ".gguf": "gguf", ".onnx": "onnx", ".pb": "tf-pb", ".json": "json",
+              ".jinja": "jinja", ".py": "python", ".yaml": "yaml", ".yml": "yaml"}
+    if ext in by_ext:
+        return by_ext[ext]
+    if low == "modelfile":
+        return "modelfile"
+    if ext in PICKLE_EXT:
+        return "pickle"
+    if ext in _IMAGE_MAGIC:
+        return "ignored" if head.startswith(_IMAGE_MAGIC[ext]) else "unknown"
+    if ext in IGNORE_EXT or os.path.splitext(low)[0] in IGNORE_NAMES or low in IGNORE_NAMES:
+        return "ignored"
+    if head and b"\x00" not in head:
+        try:
+            head[:60].decode("utf-8")  # 60 bytes, so a character cut off at the end of the sample is rare
+            return "ignored"
+        except UnicodeDecodeError as exc:
+            if exc.start >= 56:
+                return "ignored"
+    return "unknown"
+
+
+SCANNERS = {
+    "gguf": fmt_gguf.scan_gguf,
+    "zip": fmt_pickle.scan_zip,
+    "pickle": fmt_pickle.scan_pickle,
+    "npy": fmt_pickle.scan_npy,
+    "safetensors": fmt_other.scan_safetensors,
+    "onnx": fmt_other.scan_onnx,
+    "hdf5": fmt_other.scan_hdf5,
+    "tf-pb": fmt_other.scan_tf_pb,
+    "json": fmt_other.scan_json,
+    "jinja": fmt_other.scan_jinja,
+    "python": fmt_other.scan_python,
+    "yaml": fmt_other.scan_yaml,
+    "modelfile": lambda r, f, s, p, o: fmt_other.scan_text(r, f, s, p, o, "system"),
+    "ollama-template": lambda r, f, s, p, o: fmt_other.scan_text(r, f, s, p, o, "template"),
+    "ollama-system": lambda r, f, s, p, o: fmt_other.scan_text(r, f, s, p, o, "system"),
+}
+
+
+def _generic(rep: FileReport, f, size: int, opts: Options, expect_sha: str | None) -> None:
+    fmt = rep.format
+    if fmt not in ZIP_FORMATS and fmt not in TEXT_FORMATS and size >= 22:
+        rep.declare("generic.polyglot")
+        tail_len = min(size, 66_000)
+        f.seek(size - tail_len)
+        tail = f.read(tail_len)
+        i = tail.rfind(b"PK\x05\x06")
+        if i != -1 and i + 22 <= len(tail):
+            cd_size = int.from_bytes(tail[i + 12 : i + 16], "little")
+            cd_at = size - tail_len + i - cd_size
+            if cd_size and cd_at >= 0:
+                f.seek(cd_at)
+                if f.read(4) == b"PK\x01\x02":
+                    rep.add("generic.polyglot", "high", "File is also a ZIP archive",
+                            "A ZIP directory sits at the end of the file, so archive tools and some loaders see "
+                            "different content than the model loader does.", location=f"offset {cd_at:,}")
+    if opts.deep:
+        sigs = fmt in DEEP_SIG_FORMATS
+        if sigs:
+            rep.declare("generic.embedded_exec")
+        h = hashlib.sha256()
+        _, _, hits = stream_scan(f, 0, size, hasher=h, sigs=sigs, sig_limit=getattr(rep, "_sig_limit", None))
+        rep.sha256 = h.hexdigest()
+        for off, label in hits[:10]:
+            rep.add("generic.embedded_exec", "high", f"{label} embedded in the file",
+                    "A complete, validated header of this type sits inside the file. Model data does not "
+                    "produce one by chance.", location=f"offset {off:,}")
+    elif fmt in DEEP_SIG_FORMATS:
+        rep.not_run("generic.embedded_exec", "a remote scan does not read the whole file; use --download for a full scan"
+                    if opts.remote else "skipped by --no-deep")
+    if expect_sha:
+        rep.declare("generic.integrity")
+        if not opts.deep:
+            rep.not_run("generic.integrity", "skipped by --no-deep")
+        elif rep.sha256 != expect_sha.lower():
+            rep.add("generic.integrity", "high", "File does not match its expected hash",
+                    f"Expected {expect_sha.lower()}, found {rep.sha256}. The file was changed or is corrupt.")
+
+
+def _scan_document(rep, f, size, opts) -> None:
+    """Strict mode: documentation is checked for instructions aimed at AI agents that read it."""
+    rep.declare("docs.injection")
+    f.seek(0)
+    text = f.read(4 << 20).decode("utf-8", "replace")
+    before = len(rep.findings)
+    apply_text(rep, text, "document", "docs")
+    rep.findings[:] = [x for x in rep.findings[:before]] + [x for x in rep.findings[before:] if x.check == "docs.injection"
+                                                           or x.check == "content.obfuscation"]
+    for c in list(rep.checks):
+        if c.startswith("content.") and rep.checks[c].status == "pass":
+            del rep.checks[c]
+
+
+def scan_stream(rep: FileReport, f, size: int, name: str, path: str, opts: Options,
+                expect_sha: str | None = None, hint: str | None = None) -> FileReport:
+    """Runs every applicable check on an open, seekable file object."""
+    t0 = time.monotonic()
+    rep.size = size
+    f.seek(0)
+    head = f.read(64)
+    rep.format = hint or detect(name, head, size)
+    if rep.format == "ignored":
+        is_text = b"\x00" not in head
+        if not (opts.strict and is_text and size > 0):
+            return rep
+        rep.format = "document"
+    try:
+        if rep.format == "document":
+            _scan_document(rep, f, size, opts)
+        scanner = SCANNERS.get(rep.format)
+        if scanner:
+            scanner(rep, f, size, path, opts)
+        if rep.format == "unknown":
+            if head[:4] in (b"ggml", b"ggjt", b"ggla", b"lmgg", b"tjgg", b"ggmf", b"FUGG"):
+                rep.info["note"] = "legacy GGML or big-endian GGUF file; convert it to current GGUF"
+            rep.checks.clear()
+        if opts.strict and rep.format in ("pickle", "torch-zip"):
+            rep.add("policy.pickle", "medium", "Pickle-based format",
+                    "Strict mode does not accept formats that can run code on load, even when this scan found "
+                    "nothing in them, because a scanner can be evaded and a data-only format cannot.")
+        _generic(rep, f, size, opts, expect_sha)
+    except Exception as exc:  # a scanner bug or a hostile file must never stop the whole scan
+        rep.error = f"analysis failed: {type(exc).__name__}: {safe(exc, 200)}"
+    rep.seconds = time.monotonic() - t0
+    return rep.finalize()
+
+
+def scan_file(path: str, opts: Options, label: str = "", expect_sha: str | None = None, hint: str | None = None) -> FileReport:
+    rep = FileReport(path=path, label=label)
+    try:
+        f, size = open_regular(path)
+    except OSError as exc:
+        rep.format = "unreadable"
+        rep.error = f"cannot open: {exc.strerror or exc}"
+        return rep.finalize()
+    with f:
+        return scan_stream(rep, f, size, os.path.basename(path), path, opts, expect_sha, hint)
+
+
+def _walk(root: str):
+    for base, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in sorted(files):
+            yield os.path.join(base, name)
+
+
+def _run(targets: list, opts: Options, shown: list) -> Scan:
+    scan = Scan(started=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                deep=opts.deep, strict=opts.strict, targets=shown)
+    t0 = time.monotonic()
+    seen: set = set()
+    for t in targets:
+        real = os.path.realpath(t["path"])
+        if real in seen:
+            continue
+        seen.add(real)
+        rep = scan_file(t["path"], opts, t.get("label", ""), t.get("sha"), t.get("hint"))
+        if rep.format == "ignored":
+            scan.ignored.append((t["path"], "not a model artifact (documentation, image or plain text)"))
+        else:
+            scan.files.append(rep)
+    scan.seconds = time.monotonic() - t0
+    return scan
+
+
+def scan_paths(paths: list, opts: Options, expect_sha: str | None = None) -> Scan:
+    targets = []
+    for p in paths:
+        if os.path.isdir(p):
+            targets += [{"path": x} for x in _walk(p)]
+        else:
+            targets.append({"path": p, "sha": expect_sha})
+    return _run(targets, opts, list(paths))
+
+
+# ---------------------------------------------------------------- installed models
+
+def _home(*parts: str) -> str:
+    return os.path.join(os.path.expanduser("~"), *parts)
+
+
+def ollama_roots() -> list:
+    roots = [os.environ.get("OLLAMA_MODELS", ""), _home(".ollama", "models"),
+             "/usr/share/ollama/.ollama/models", "/var/lib/ollama/.ollama/models"]
+    return [r for r in dict.fromkeys(roots) if r and os.path.isdir(os.path.join(r, "manifests"))]
+
+
+def app_roots() -> list:
+    """Default model folders of common local runtimes that exist on this machine."""
+    hf = os.environ.get("HF_HUB_CACHE") or os.path.join(os.environ.get("HF_HOME") or _home(".cache", "huggingface"), "hub")
+    local = os.environ.get("LOCALAPPDATA", "")
+    cands = [
+        ("Hugging Face cache", hf),
+        ("LM Studio", _home(".lmstudio", "models")), ("LM Studio", _home(".cache", "lm-studio", "models")),
+        ("GPT4All", _home(".local", "share", "nomic.ai", "GPT4All")),
+        ("GPT4All", _home("Library", "Application Support", "nomic.ai", "GPT4All")),
+        ("GPT4All", os.path.join(local, "nomic.ai", "GPT4All") if local else ""),
+        ("Jan", _home("jan", "models")),
+        ("llama.cpp cache", _home(".cache", "llama.cpp")), ("llama.cpp cache", _home("Library", "Caches", "llama.cpp")),
+    ]
+    return [(a, p) for a, p in dict.fromkeys(cands) if p and os.path.isdir(p)]
+
+
+_KINDS = {"model": None, "adapter": None, "projector": None, "template": "ollama-template",
+          "system": "ollama-system", "messages": "ollama-system"}
+
+
+def ollama_targets(root: str) -> list:
+    """One target per blob that an Ollama manifest refers to, with the digest it must have."""
+    out, seen = [], {}
+    mdir = os.path.join(root, "manifests")
+    for mpath in _walk(mdir):
+        try:
+            if os.path.getsize(mpath) > 1 << 20:
+                continue
+            with open(mpath, "rb") as fh:
+                man = json.loads(fh.read().decode("utf-8"))
+            layers = man.get("layers") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        parts = os.path.relpath(mpath, mdir).split(os.sep)
+        model = "/".join(parts[-3:-1] if parts[-3:-2] != ["library"] else parts[-2:-1]) + ":" + parts[-1]
+        for layer in layers if isinstance(layers, list) else []:
+            if not isinstance(layer, dict):
+                continue
+            kind = str(layer.get("mediaType", "")).rsplit(".", 1)[-1]
+            m = re.fullmatch(r"sha256:([0-9a-f]{64})", str(layer.get("digest", "")))
+            if kind not in _KINDS or not m:
+                continue
+            blob = os.path.join(root, "blobs", "sha256-" + m.group(1))
+            if blob in seen:
+                continue
+            seen[blob] = True
+            out.append({"path": blob, "label": f"Ollama {model} ({kind})", "sha": m.group(1), "hint": _KINDS[kind]})
+    return out
+
+
+def scan_installed(opts: Options) -> Scan:
+    targets, shown = [], []
+    for root in ollama_roots():
+        shown.append(f"Ollama: {root}")
+        targets += ollama_targets(root)
+    for app, root in app_roots():
+        shown.append(f"{app}: {root}")
+        targets += [{"path": p, "label": app} for p in _walk(root)]
+    return _run(targets, opts, shown)
