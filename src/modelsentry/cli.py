@@ -10,7 +10,7 @@ import shutil
 import sys
 
 from .core import CHECKS, TOOL, VERSION, fmt_size, safe
-from .engine import Options, detect, scan_installed, scan_paths
+from .static.engine import Options, detect, scan_installed, scan_paths
 from .progress import Display, NullSink
 from .report import render_html, render_sarif, render_text, to_dict, write_reports
 

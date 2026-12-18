@@ -8,6 +8,12 @@
   engine, rule, category, severity, status (`confirmed`, `suspected`, `heuristic`, `informational`),
   confidence, evidence, the artifact and its SHA-256, remediation and what produced it. The JSON
   Schema ships as `modelsentry/schemas/finding-v1.json`. The per-file `findings` stay as they were.
+- **Engine boundary.** The static analysers moved into `modelsentry.static` (Engine A), and an empty
+  `modelsentry.behavior` package (Engine B) was added. Tests check the source on every run: the static
+  engine imports no model runtime, deserialiser, `subprocess` or `ctypes`, calls no `pickle.load`,
+  `yaml.load`, `numpy.load`, `eval` or `exec`, and neither engine imports the other. The old module
+  paths (`modelsentry.engine`, `modelsentry.fmt_pickle`, ...) still work as aliases. `sanitize` stays
+  outside the static engine because converting a PyTorch checkpoint uses a restricted unpickler.
 - SARIF results carry the finding ID as a partial fingerprint, plus status, confidence and category,
   so code-scanning dashboards track a finding across runs.
 

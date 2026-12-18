@@ -11,8 +11,8 @@ import pathlib
 import shlex
 
 from .core import CHECKS, SEV_RANK, TOOL, VERDICT_TEXT, VERSION, fmt_size, safe
-from .engine import FORMAT_NAMES
-from .fmt_gguf import TPL
+from .static.engine import FORMAT_NAMES
+from .static.fmt_gguf import TPL
 from .schema import SCHEMA_VERSION, export_finding, export_findings
 
 LIMITS = [
