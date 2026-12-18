@@ -19,11 +19,13 @@ from importlib import resources
 
 from ..schema import SCHEMA_VERSION, finding_id
 from . import battery as bt
-from .disks import DiskError, extract_dir, make_ext4, unpack_squashfs
+from .disks import DiskError, extract_files, make_ext4, unpack_squashfs
 from .vm import VM, Drive, VMError, destroy
 
 ENGINE = "behavioral"
 OLLAMA_SKIP = ("cuda", "rocm", "vulkan")  # GPU back ends: the VM has no GPU
+RESULT_FILES = ["started", "finished", "partitions.txt", "netdevs.txt", "serve.log", "create-base.log",
+                "create-base.rc", "processes.txt", "sockets.txt"]
 
 
 def engine_dir() -> str:
@@ -88,7 +90,8 @@ def _version() -> str:
 
 
 def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int = 1800,
-           ollama: str = "/usr/local/bin/ollama", ollama_lib: str = "/usr/local/lib/ollama", keep: bool = False) -> dict:
+           ollama: str = "/usr/local/bin/ollama", ollama_lib: str = "/usr/local/lib/ollama", keep: bool = False,
+           sandboxed: bool = True) -> dict:
     edir = engine_dir()
     fc, kernel, guest = (os.path.join(edir, "bin", "firecracker"), os.path.join(edir, "vmlinux"),
                          os.path.join(edir, "guest-rootfs.ext4"))
@@ -122,13 +125,13 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
         payload = make_ext4(os.path.join(work, "payload.ext4"), pay, label="ms-payload")
         shutil.rmtree(pay)
         scratch = make_ext4(os.path.join(work, "scratch.ext4"), size=size * 2 + (2 << 30), label="ms-scratch")
-        vm = VM(fc, kernel, work, vcpus=vcpus, mem_mib=mem_mib,
+        vm = VM(fc, kernel, work, vcpus=vcpus, mem_mib=mem_mib, sandboxed=sandboxed,
                 drives=[Drive("rootfs", guest, True), Drive("payload", payload, True), Drive("scratch", scratch, False)])
         run = vm.run(timeout)
+        names = RESULT_FILES + [f"{t.id}{ext}" for t in tests for ext in (".out", ".err", ".rc", ".create.log")]
         try:
-            rdir = extract_dir(scratch, "/results", os.path.join(work, "out"))
-            for name in sorted(os.listdir(rdir)):
-                with open(os.path.join(rdir, name), encoding="utf-8", errors="replace") as fh:
+            for name, path in extract_files(scratch, "/results", names, os.path.join(work, "out"), sandboxed).items():
+                with open(path, encoding="utf-8", errors="replace") as fh:
                     results[name] = fh.read(1 << 20)
         except DiskError as exc:
             run["results_error"] = str(exc)

@@ -337,6 +337,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ollama-lib", default="/usr/local/lib/ollama", help="Ollama's library folder.")
     p.add_argument("--json", help="Write the behavioural report to this file.")
     p.add_argument("--keep", action="store_true", help="Keep the VM's disks for debugging instead of destroying them.")
+    p.add_argument("--no-sandbox", action="store_true",
+                   help="Run Firecracker and debugfs without bubblewrap. Weaker; only for hosts without it.")
     p.add_argument("--allow-unsafe", action="store_true",
                    help="Run the model even if the static scan says UNSAFE. Not recommended.")
     p.set_defaults(func=_cmd_behave)
@@ -351,6 +353,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _cmd_behave(args) -> int:
     from .behavior.assess import assess, engine_dir, setup_guest
     from .behavior.disks import DiskError
+    from .behavior.sandbox import SandboxError
     from .behavior.vm import VMError
     try:
         if args.setup:
@@ -370,14 +373,17 @@ def _cmd_behave(args) -> int:
             return 2
         print("Booting a disposable VM with no network. This can take a few minutes...")
         rep = assess(args.model, vcpus=args.vcpus, mem_mib=args.mem_mib, timeout=args.timeout,
-                     ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep)
-    except (DiskError, VMError, OSError) as exc:
+                     ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep,
+                     sandboxed=not args.no_sandbox)
+    except (DiskError, VMError, SandboxError, OSError) as exc:
         print(f"behave: {safe(exc, 400)}", file=sys.stderr)
         return 1
     vm = rep["vm"]
     print(f"\nBehavioural verdict: {rep['verdict']}")
     print(f"Tests run: {len(rep['tests_run'])} of {len(rep['tests_planned'])}; VM ran {vm.get('seconds')} s, "
           f"{vm['vcpus']} vCPUs, {vm['mem_mib']} MiB, network: {vm['network']}")
+    print(f"VMM sandbox: {vm.get('vmm_sandbox', '?')}")
+    print(f"Host limits: {vm.get('resource_limits', '?')}")
     for f in rep["findings"]:
         print(f"  - {f['severity'].upper()} [{f['status']}] {safe(f['title'], 200)}")
         print(f"      {safe(f['evidence'][0]['value'], 300)}")

@@ -4,6 +4,7 @@ into an image, debugfs reads files back out. Nothing is ever mounted on the host
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 
@@ -50,14 +51,29 @@ def make_ext4(out: str, source: str | None = None, size: int | None = None, labe
     return out
 
 
-def extract_dir(image: str, path: str, dest: str) -> str:
-    """Copies directory `path` out of an ext4 image into `dest` with debugfs (read-only open)."""
+_SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
+
+
+def extract_files(image: str, directory: str, names: list, dest: str, sandboxed: bool = True) -> dict:
+    """Copies the named files out of `directory` in an ext4 image into `dest`. The image was written
+    by the guest, so it is hostile input: debugfs opens it read-only, only expected names are asked
+    for, each file is capped in size, and with `sandboxed` debugfs runs under bubblewrap with no
+    network and nothing visible but the image and the output folder. Returns {name: path}."""
     os.makedirs(dest, exist_ok=True)
-    r = subprocess.run([_tool("debugfs"), "-R", f"rdump {path} {dest}", image], capture_output=True, text=True)
-    out = os.path.join(dest, os.path.basename(path.rstrip("/")))
-    if not os.path.isdir(out):
-        raise DiskError(f"could not read {path} from the scratch disk: {r.stderr.strip()[:300]}")
-    return out
+    wanted = [n for n in names if _SAFE_NAME.match(n)]
+    inside_img, inside_out = (("/in/disk.img", "/out") if sandboxed else (image, dest))
+    script = "\n".join(f"dump {directory.rstrip('/')}/{n} {inside_out}/{n}" for n in wanted) + "\n"
+    argv = [_tool("debugfs"), "-f", "-", inside_img]
+    if sandboxed:
+        from .sandbox import wrap
+        argv = wrap(["/usr/sbin/debugfs" if os.path.exists("/usr/sbin/debugfs") else argv[0], "-f", "-", inside_img],
+                    ro={image: inside_img}, rw={dest: inside_out}, system=True)
+    from .sandbox import limit_writes
+    r = subprocess.run(argv, input=script, capture_output=True, text=True, timeout=300, preexec_fn=limit_writes)
+    found = {n: os.path.join(dest, n) for n in wanted if os.path.isfile(os.path.join(dest, n))}
+    if not found:
+        raise DiskError(f"could not read {directory} from the scratch disk: {r.stderr.strip()[-300:]}")
+    return found
 
 
 def unpack_squashfs(image: str, dest: str) -> str:
