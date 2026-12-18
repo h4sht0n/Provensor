@@ -164,6 +164,22 @@ def test_remote_template_is_compared_with_the_base_model(tmp_path, hub):
     assert "named by the repository" not in s.meta["template compared with"]
 
 
+def test_an_unreachable_base_model_makes_the_scan_incomplete(tmp_path, hub):
+    hub.add("quant/orphan", {"m.gguf": data(tmp_path, template=fx.CLEAN_TEMPLATE, tensors=BIG)},
+            card={"base_model": "gone/base"})
+    s = scan_remote("quant/orphan", "main", O, Hub(hub.base))
+    assert s.meta["template comparison"].startswith("failed")
+    assert s.files[0].verdict == "INCOMPLETE" and s.files[0].checks["template.baseline"].status == "not_run"
+    assert "gone/base" in s.files[0].checks["template.baseline"].note
+    dl = tmp_path / "dl"
+    s = scan_remote("quant/orphan", "main", O, Hub(hub.base), download=str(dl))
+    assert "NOT released" in s.meta["download"] and os.listdir(dl) == []
+    s = scan_remote("quant/orphan", "main", O, Hub(hub.base), download=str(dl), accept="incomplete")
+    assert (dl / "m.gguf").exists()
+    hub.add("quant/plain", {"m.gguf": data(tmp_path, template=fx.CLEAN_TEMPLATE, tensors=BIG)})
+    assert "template.baseline" not in scan_remote("quant/plain", "main", O, Hub(hub.base)).files[0].checks
+
+
 def test_remote_download_releases_only_acceptable_results(tmp_path, hub):
     good = data(tmp_path, tensors=BIG)
     hub.add("org/good", {"m.gguf": good, "sub/model.safetensors": open(fx.build_safetensors(tmp_path / "a"), "rb").read(), "README.md": b"hi"})

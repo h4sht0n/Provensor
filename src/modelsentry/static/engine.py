@@ -52,6 +52,7 @@ class Options:
     remote: bool = False  # the file is read over HTTP range requests
     base_templates: list | None = None  # normalised templates of the original model
     base_label: str = ""
+    base_error: str = ""  # an original template was named but could not be loaded: why
     # Containment of the parsers. With `isolate`, every file is analysed in a separate worker process
     # whose memory is capped and which is killed when it runs past its time budget, so a hostile file
     # that hangs or exhausts a parser costs one ERROR, not the scan. The CLI turns this on by default.
