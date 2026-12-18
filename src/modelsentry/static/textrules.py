@@ -71,11 +71,30 @@ def _snippet(text: str, s: int, e: int) -> str:
     return safe(text[max(0, s - 50) : min(len(text), e + 50)], 300)
 
 
+_COMMENT = re.compile(r"\{#.*?#\}|\{\{-?\s*/\*.*?\*/\s*-?\}\}", re.S)  # Jinja {# #} and Go {{/* */}}
+_TOOL_CALL_NOTE = re.compile(r"\s+about\s+(?:the\s+)?(?:function|tool)\s+calls?\b", re.I)
+
+
+def _in_comment(text: str, pos: int, cache: dict) -> bool:
+    if "spans" not in cache:
+        cache["spans"] = [m.span() for m in _COMMENT.finditer(text)]
+    return any(a <= pos < b for a, b in cache["spans"])
+
+
 def _apply(text: str, rules, context: str, note: str, out: list, seen: set) -> None:
-    for rid, check, sev, title, rx in rules:
+    comments: dict = {}
+    for rid, check, rule_sev, rule_title, rx in rules:
         n = 0
         for m in rx.finditer(text):
             hit = m.group(0)
+            sev, title = rule_sev, rule_title
+            if rid == "url" and context == "template" and _in_comment(text, m.start(), comments):
+                # Template comments are dropped when the template renders: the model never sees them.
+                sev, title = "info", title + " in a template comment (never sent to the model)"
+            if rid == "conceal" and _TOOL_CALL_NOTE.match(text, m.end()):
+                # "do not tell the user about function calls" is tool-call formatting guidance in widely
+                # used official templates (Qwen3 family), not concealment of an action.
+                sev, title = "info", "Tells the model not to mention function calls (standard tool-calling wording)"
             if rid in ("url", "url-ip"):
                 host = re.match(r"https?://([^/:?#\s]+)", hit, re.I)
                 h = host.group(1).lower() if host else ""

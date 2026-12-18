@@ -30,6 +30,16 @@
   3 inconclusive.
 
 ### Fixed
+- Four false positives seen when scanning a real Ollama library:
+  - Llama 4 style templates that check whether `strftime_now` exists before printing today's date were
+    reported as date-dependent ("time bomb"). Asking whether the clock exists is not a condition on the
+    date. A condition on a variable set from the clock now counts, which it did not before.
+  - URLs inside template comments (`{# #}`, Go `{{/* */}}`) are informational: the model never sees them.
+  - "do not tell the user about function calls", standard tool-calling wording in Qwen3-family
+    templates, is informational rather than "tells the model to hide something".
+  - MXFP4 weights (gpt-oss) are now analysed for hidden content instead of leaving the scan
+    INCOMPLETE; a zero scale byte (2^-127) marks an unused block. Remaining unanalysed types are named
+    correctly (MXFP4 was mislabelled as an IQ type).
 - A remote scan whose repository names a base model that cannot be reached (deleted, private or
   gated) no longer passes. The chat-template comparison with the base model is reported as not run,
   so the file is INCOMPLETE, and `remote --download` releases it only with `--accept incomplete` or

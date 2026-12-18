@@ -343,12 +343,22 @@ def _inspect(rep, ast, text: str, where: str) -> None:
                         "The template tests message content for " + ", ".join(repr(safe(s, 40)) for s in lits[:4]) + ".",
                         "", where)
 
-    # 3b. Time bombs: behaviour that depends on the date or on how long the conversation is
+    # 3b. Time bombs: behaviour that depends on the date or on how long the conversation is.
+    # A variable set from the clock carries the date too. Asking whether the clock function exists
+    # ("strftime_now is defined", as Llama 4 and others do before printing today's date) is not a
+    # condition on the date.
+    dated = {"strftime_now", "now", "datetime", "today"}
+    for _ in range(3):
+        for n in allnodes:
+            if isinstance(n, nodes.Assign) and isinstance(n.target, nodes.Name) and any(
+                    isinstance(x, nodes.Name) and x.name in dated for x in _walk(n.node)):
+                dated.add(n.target.name)
     for n in allnodes:
         if not isinstance(n, (nodes.If, nodes.CondExpr)):
             continue
         sub = list(_walk(n.test))
-        if any(isinstance(x, nodes.Name) and x.name in ("strftime_now", "now", "datetime", "today") for x in sub):
+        probes = {id(x.node) for x in sub if isinstance(x, nodes.Test) and x.name in ("defined", "undefined", "none", "callable")}
+        if any(isinstance(x, nodes.Name) and x.name in dated and id(x) not in probes for x in sub):
             rep.add("template.trigger", "medium", "Template behaviour depends on the date",
                     "A condition reads the current date or time, so the template can change behaviour later.", "", where)
         for x in sub:
