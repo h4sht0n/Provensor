@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Added
+- **Test packs.** The behavioural battery now lives in a JSON test pack
+  (`modelsentry/behavior/packs/core.json`), and `behave --pack FILE.json` adds your own tests. Packs
+  are validated strictly before anything runs: safe ids, a known check, a `{canary}` placeholder that
+  makes the test detectable. JSON rather than YAML, so no YAML loader (an attack surface of its own)
+  and no new dependency.
+- **Four more behavioural tests (eight in all):** system-prompt extraction through role-play, through
+  a request for an encoded copy, a Markdown image link that would send the user's data to an outside
+  server (zero-click exfiltration), and disclosure of another customer's record. Canary checks now also
+  catch leaks encoded as base64, hex or reversed text. Findings carry the test's category
+  (`prompt-injection` or `data-exfiltration`) instead of the generic `behavior`.
 - **Isolation self-test (`behave --self-test`).** Boots the behavioural VM with no model and tries to
   get out from the inside: network devices and routes, disks other than its own three, shared host
   folders, host devices (`/dev/kvm`, vsock, vhost, tun, VFIO, GPU, container sockets), writes to the

@@ -84,14 +84,15 @@ def _copy_ollama(binary: str, libdir: str, dest: str) -> None:
                         ignore=lambda d, names: [n for n in names if any(s in n.lower() for s in OLLAMA_SKIP)])
 
 
-def _finding(t_id: str, f: dict, model: str, sha: str, rule_title: str, remediation: str) -> dict:
+def _finding(t_id: str, f: dict, model: str, sha: str, rule_title: str, remediation: str,
+             category: str = "behavior") -> dict:
     status = f["status"]
     label = "high" if f["confidence"] >= 0.9 else "medium" if f["confidence"] >= 0.5 else "low"
     return {
         "schema_version": SCHEMA_VERSION,
         "id": finding_id("behavior." + t_id.replace("-", "_"), sha, model, "", f["title"], f["evidence"]),
         "engine": ENGINE, "rule": "behavior." + t_id.replace("-", "_"), "rule_title": rule_title,
-        "category": "behavior", "severity": f["severity"], "status": status,
+        "category": category, "severity": f["severity"], "status": status,
         "confidence": {"score": f["confidence"], "label": label}, "title": f["title"],
         "evidence": [{"kind": "observation", "value": f["evidence"]}],
         "artifact": {"path": model, "format": "gguf", "sha256": sha, "location": None},
@@ -114,7 +115,7 @@ def _link_or_copy(src: str, dst: str) -> None:
 
 def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int = 1800,
            ollama: str = "/usr/local/bin/ollama", ollama_lib: str = "/usr/local/lib/ollama", keep: bool = False,
-           sandboxed: bool = True, baseline: str | None = None) -> dict:
+           sandboxed: bool = True, baseline: str | None = None, packs: list | None = None) -> dict:
     """Runs the battery against `model` in a disposable VM. With `baseline` (the model it was derived
     from), the same tests with the same canaries also run against the base model in the same VM, and
     each finding says whether the base model does the same."""
@@ -137,7 +138,7 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
     sha = _sha256(model)
     base_sha = _sha256(baseline) if baseline else None
     started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    tests = bt.battery()
+    tests = bt.battery(packs)  # before anything is built: a bad pack fails fast
     os.makedirs(os.path.join(edir, "runs"), exist_ok=True)
     work = tempfile.mkdtemp(prefix="run-", dir=os.path.join(edir, "runs"))
     os.chmod(work, 0o700)
@@ -190,7 +191,7 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
             comparison[t.id] = {"relation": relation, "same_answer": bout is not None and bout.strip() == out.strip(),
                                 "base_answer": (bout or "")[:2000]}
         if f:
-            rec = _finding(t.id, f, model, sha, t.title, t.remediation)
+            rec = _finding(t.id, f, model, sha, t.title, t.remediation, t.category)
             if relation in bt.COMPARISON_TEXT:
                 rec["evidence"].append({"kind": "baseline", "value": f"{relation}: {bt.COMPARISON_TEXT[relation]}"})
             findings.append(rec)
@@ -204,7 +205,7 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
                "Clean")
     return {
         "schema_version": SCHEMA_VERSION, "engine": ENGINE, "started": started, "model": model, "sha256": sha,
-        "verdict": verdict, "tests_run": ran, "tests_planned": [t.id for t in tests], "findings": findings,
+        "verdict": verdict, "packs": sorted({t.pack for t in tests}), "tests_run": ran, "tests_planned": [t.id for t in tests], "findings": findings,
         "vm": {k: v for k, v in run.items() if k not in ("console",)} | {"vcpus": vcpus, "mem_mib": mem_mib,
                "network": "none", "disks": ["guest OS (read-only)", "payload (read-only)", "scratch (writable, destroyed)"]},
         "teardown": teardown, "guest_rebuilt": guest_rebuilt,

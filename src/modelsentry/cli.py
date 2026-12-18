@@ -341,6 +341,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--baseline", metavar="BASE.gguf",
                    help="The model this one was derived from. The same tests also run against it, and each finding "
                         "says whether the base model does the same.")
+    p.add_argument("--pack", action="append", metavar="FILE.json", default=[],
+                   help="Add the tests in this JSON test pack to the built-in ones. Repeatable.")
     p.add_argument("--json", help="Write the behavioural report to this file.")
     p.add_argument("--keep", action="store_true", help="Keep the VM's disks for debugging instead of destroying them.")
     p.add_argument("--no-sandbox", action="store_true",
@@ -359,8 +361,11 @@ def build_parser() -> argparse.ArgumentParser:
 def _cmd_behave(args) -> int:
     from .behavior.assess import assess, engine_dir, setup_guest
     from .behavior.disks import DiskError
+    from .behavior.battery import MAX_PACK, PackError
+    from .behavior.battery import battery as bt_battery
     from .behavior.sandbox import SandboxError
     from .behavior.vm import VMError
+    MAX_PACK_READ = MAX_PACK + 1
     try:
         if args.setup:
             print(f"Guest OS image written to {setup_guest(engine_dir())}")
@@ -381,11 +386,16 @@ def _cmd_behave(args) -> int:
                 print(f"Refusing to run a {label} the static scan rated UNSAFE (override with --allow-unsafe).",
                       file=sys.stderr)
                 return 2
+        packs = []
+        for path in args.pack:
+            with open(path, encoding="utf-8") as fh:
+                packs.append((path, fh.read(MAX_PACK_READ)))
+        bt_battery(packs)  # a bad pack fails here, before anything is built
         print("Booting a disposable VM with no network. This can take a few minutes...")
         rep = assess(args.model, vcpus=args.vcpus, mem_mib=args.mem_mib, timeout=args.timeout,
                      ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep,
-                     sandboxed=not args.no_sandbox, baseline=args.baseline)
-    except (DiskError, VMError, SandboxError, OSError) as exc:
+                     sandboxed=not args.no_sandbox, baseline=args.baseline, packs=packs)
+    except (DiskError, VMError, SandboxError, PackError, OSError) as exc:
         print(f"behave: {safe(exc, 400)}", file=sys.stderr)
         return 1
     vm = rep["vm"]
