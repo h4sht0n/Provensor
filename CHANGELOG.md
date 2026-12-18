@@ -12,6 +12,11 @@
   as skipped. Before, a model folder could point the scanner, its report and quarantine at any file
   the user can read.
 - Quarantine writes its note with `O_EXCL | O_NOFOLLOW`, so a planted link cannot redirect the write.
+- Every file is analysed in a separate worker process with a heap limit (`--max-memory-gb`, default 4)
+  and a time budget (`--file-timeout`, default 300 s plus 1 s per 64 MiB). A worker that hangs is
+  killed, a worker that crashes is retried once, and in both cases only that file is `ERROR`; the rest
+  of the scan completes. `--no-isolation` restores the old in-process behaviour. Remote scans
+  (`remote`) are not yet isolated.
 - Quarantine hashes the file after moving it into the vault and records when it differs from what
   was scanned.
 

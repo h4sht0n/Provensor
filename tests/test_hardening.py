@@ -1,6 +1,7 @@
 """Regression tests for the 0.4 hardening work: pickle gadget rating, symlinks and quarantine races."""
 
 import os
+import sys
 
 import pytest
 
@@ -102,3 +103,61 @@ def test_quarantine_records_a_file_swapped_after_the_scan(tmp_path):
     assert entry["scanned_sha256"] == scanned and entry["sha256"] != scanned and "warning" in entry
     assert q.restore(entry["id"], vault=str(tmp_path / "vault")) == bad
     assert open(bad, "rb").read().endswith(b"swapped")
+
+
+# ---------------------------------------------------------------- worker containment
+
+from dataclasses import replace  # noqa: E402
+
+ISOLATED = Options(isolate=True, file_timeout=2.0)
+
+
+def _folder(tmp_path, bad_name):
+    d = tmp_path / "models"
+    d.mkdir()
+    fx.build_gguf(d / "good.gguf")
+    fx.build_gguf(d / bad_name)
+    return d
+
+
+def _by_name(scan):
+    return {os.path.basename(f.path): f for f in scan.files}
+
+
+def test_a_hanging_parser_is_killed_and_reported(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODELSENTRY_TEST_HOOK", "slow.gguf:hang")
+    d = _folder(tmp_path, "slow.gguf")
+    scan = scan_paths([str(d)], ISOLATED, jobs=2)
+    files = _by_name(scan)
+    assert files["slow.gguf"].verdict == "ERROR" and files["slow.gguf"].info["limit"] == "timeout"
+    assert files["good.gguf"].verdict == "PASS"
+    assert scan.verdict == "ERROR"  # never PASS overall
+
+
+def test_a_memory_bomb_hits_the_heap_limit(tmp_path, monkeypatch):
+    if not sys.platform.startswith("linux"):
+        pytest.skip("RLIMIT_DATA bounds large allocations only on Linux")
+    monkeypatch.setenv("MODELSENTRY_TEST_HOOK", "big.gguf:alloc")
+    d = _folder(tmp_path, "big.gguf")
+    scan = scan_paths([str(d)], replace(ISOLATED, max_memory=1 << 30), jobs=1)
+    files = _by_name(scan)
+    assert files["big.gguf"].verdict == "ERROR" and files["good.gguf"].verdict == "PASS"
+
+
+def test_a_crashing_worker_costs_one_file_not_the_scan(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODELSENTRY_TEST_HOOK", "crash.gguf:crash")
+    d = _folder(tmp_path, "crash.gguf")
+    scan = scan_paths([str(d)], ISOLATED, jobs=2)
+    files = _by_name(scan)
+    assert files["crash.gguf"].verdict == "ERROR" and files["good.gguf"].verdict == "PASS"
+
+
+def test_isolated_and_in_process_scans_agree(tmp_path):
+    d = tmp_path / "models"
+    d.mkdir()
+    fx.build_gguf(d / "good.gguf")
+    fx.build_gguf(d / "bad.gguf", template=fx.POISONED_TEMPLATE)
+    plain = _by_name(scan_paths([str(d)], Options()))
+    boxed = _by_name(scan_paths([str(d)], ISOLATED, jobs=2))
+    assert {k: (v.verdict, v.sha256, len(v.findings)) for k, v in plain.items()} == \
+           {k: (v.verdict, v.sha256, len(v.findings)) for k, v in boxed.items()}

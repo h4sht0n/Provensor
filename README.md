@@ -239,6 +239,9 @@ Run any command with `--help` for its options.
 | `--download DIR` | Stage, scan in full, and release to `DIR` only on an acceptable result. |
 | `--accept pass\|incomplete\|review` | Worst verdict that `--download` still releases (default `pass`). `UNSAFE` is never released. |
 | `--token-env VAR` | Send the Hugging Face token stored in that environment variable. Without this option no token is ever sent. |
+| `--file-timeout SECONDS` | Time limit per file (default 300, plus 1 s per 64 MiB). A file that runs past it is reported as `ERROR`. |
+| `--max-memory-gb GB` | Heap limit for each scanning process (default 4). Memory-mapped model files do not count against it. |
+| `--no-isolation` | Analyse files in the main process with no time or memory limit. Not recommended for untrusted files. |
 | `--max-fetch-mb N` | Most data to fetch per file without `--download` (default 128). |
 
 ## Understanding results

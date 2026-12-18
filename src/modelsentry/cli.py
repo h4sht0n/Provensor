@@ -37,7 +37,9 @@ def _token(args):
 
 def _options(args) -> Options:
     """Scan options, including the original model's chat template when one was named."""
-    opts = Options(deep=not args.no_deep, strict=args.strict)
+    opts = Options(deep=not args.no_deep, strict=args.strict, isolate=not getattr(args, "no_isolation", False),
+                   file_timeout=float(getattr(args, "file_timeout", 300)),
+                   max_memory=int(float(getattr(args, "max_memory_gb", 4)) * (1 << 30)))
     try:
         if getattr(args, "base_template", None):
             from .remote import load_base_local
@@ -259,6 +261,12 @@ def _common(p, base: bool = True) -> None:
     p.add_argument("-j", "--jobs", type=int, metavar="N",
                    help="Files to scan in parallel (default: up to 4, depending on CPU cores). Each job uses one core.")
     p.add_argument("--no-progress", action="store_true", help="Do not show the progress display.")
+    p.add_argument("--file-timeout", type=float, default=300, metavar="SECONDS",
+                   help="Time limit per file, plus 1 s per 64 MiB (default: 300). A file that runs past it is ERROR.")
+    p.add_argument("--max-memory-gb", type=float, default=4, metavar="GB",
+                   help="Heap limit for each scanning process (default: 4; 0 = no limit). Memory-mapped files do not count.")
+    p.add_argument("--no-isolation", action="store_true",
+                   help="Analyse files in this process without time or memory limits. Faster to start, less safe.")
     p.add_argument("--suppress", metavar="FILE",
                    help="JSON file of reviewed false positives, pinned to file hashes (see README). Critical findings cannot be suppressed.")
     p.add_argument("--no-deep", action="store_true",

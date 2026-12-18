@@ -15,6 +15,7 @@ import socket
 import sys
 import time
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 
 from . import fmt_gguf, fmt_other, fmt_pickle, progress
@@ -50,6 +51,12 @@ class Options:
     remote: bool = False  # the file is read over HTTP range requests
     base_templates: list | None = None  # normalised templates of the original model
     base_label: str = ""
+    # Containment of the parsers. With `isolate`, every file is analysed in a separate worker process
+    # whose memory is capped and which is killed when it runs past its time budget, so a hostile file
+    # that hangs or exhausts a parser costs one ERROR, not the scan. The CLI turns this on by default.
+    isolate: bool = False
+    file_timeout: float = 300.0  # seconds, plus 1 s for every 64 MiB of the file
+    max_memory: int = 4 << 30  # bytes of heap per worker (RLIMIT_DATA); 0 = no limit
 
 
 @dataclass
@@ -287,9 +294,25 @@ def _size(path: str) -> int:
         return 0
 
 
+def _test_hook(path: str) -> None:
+    """Test suite only: MODELSENTRY_TEST_HOOK=NAME:ACTION makes the worker that analyses a file called
+    NAME hang, allocate memory or die, so the containment of real parser failures can be tested."""
+    spec = os.environ.get("MODELSENTRY_TEST_HOOK", "")
+    name, _, action = spec.partition(":")
+    if not spec or os.path.basename(path) != name:
+        return
+    if action == "hang":
+        time.sleep(3600)
+    elif action == "alloc":
+        bytearray(8 << 30)
+    elif action == "crash":
+        os._exit(70)
+
+
 def _scan_target(slot: int, t: dict, opts: Options, emit) -> FileReport:
     tok = progress.activate(progress.FileProgress(emit, slot))
     try:
+        _test_hook(t["path"])
         return scan_file(t["path"], opts, t.get("label", ""), t.get("sha"), t.get("hint"))
     finally:
         progress.deactivate(tok)
@@ -298,24 +321,45 @@ def _scan_target(slot: int, t: dict, opts: Options, emit) -> FileReport:
 _QUEUE = None
 
 
-def _init_worker(q) -> None:
+def _limit_memory(max_memory: int) -> bool:
+    """Caps the heap of this process. RLIMIT_DATA, unlike RLIMIT_AS, leaves read-only file mappings
+    alone, so memory-mapped multi-gigabyte models still open. Returns False where it is unsupported."""
+    if max_memory <= 0:
+        return False
+    try:
+        import resource
+    except ImportError:  # Windows
+        return False
+    try:
+        _, hard = resource.getrlimit(resource.RLIMIT_DATA)
+        cap = max_memory if hard == resource.RLIM_INFINITY else min(max_memory, hard)
+        resource.setrlimit(resource.RLIMIT_DATA, (cap, hard))
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _init_worker(q, max_memory: int = 0) -> None:
     global _QUEUE
     _QUEUE = q
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # the main process handles Ctrl+C
+    _limit_memory(max_memory)
 
 
 def _worker(slot: int, t: dict, opts: Options) -> FileReport:
-    _QUEUE.put(("start", slot))
+    _QUEUE.put(("start", slot, os.getpid()))
     return _scan_target(slot, t, opts, lambda s, f, n: _QUEUE.put(("upd", s, f, n)))
 
 
-def _drain(q, sink) -> None:
+def _drain(q, sink, running: dict | None = None) -> None:
     while True:
         try:
             msg = q.get_nowait()
         except Exception:
             return
         if msg[0] == "start":
+            if running is not None:
+                running[msg[1]] = (msg[2], time.monotonic())
             sink.start(msg[1])
         else:
             sink.update(msg[1], msg[2], msg[3])
@@ -327,32 +371,99 @@ def _failed(t: dict, exc: BaseException) -> FileReport:
     return rep.finalize()
 
 
-def _parallel(items: list, opts: Options, jobs: int, sink) -> list:
-    ctx = multiprocessing.get_context("spawn")  # the same behaviour on Linux, macOS and Windows
-    q = ctx.Queue()
-    results: list = [None] * len(items)
-    ex = ProcessPoolExecutor(max_workers=jobs, mp_context=ctx, initializer=_init_worker, initargs=(q,))
+def budget(t: dict, opts: Options) -> float:
+    """Wall-clock seconds one file may take: the base timeout plus 1 s per 64 MiB."""
+    return opts.file_timeout + _size(t["path"]) / (64 << 20)
+
+
+def _timed_out(t: dict, seconds: float) -> FileReport:
+    rep = FileReport(path=t["path"], label=t.get("label", ""), format="unreadable", size=_size(t["path"]))
+    rep.error = (f"analysis stopped after {seconds:.0f} s (time limit). A file that keeps a parser busy this long "
+                 "is malformed or built to exhaust scanners; do not load it until it scans completely.")
+    rep.info["limit"] = "timeout"
+    return rep.finalize()
+
+
+def _kill(pid: int) -> None:
     try:
-        futures = {ex.submit(_worker, i, t, opts): i for i, t in enumerate(items)}
-        pending = set(futures)
-        while pending:
-            done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-            _drain(q, sink)
-            for fu in done:
-                i = futures[fu]
-                try:
-                    rep = fu.result()
-                except Exception as exc:  # a worker that dies must not turn into a missing file
-                    rep = _failed(items[i], exc)
-                results[i] = rep
-                sink.finish(i, None if rep.format == "ignored" else rep.verdict)
-        _drain(q, sink)
-    except BaseException:
-        for p in list(getattr(ex, "_processes", {}).values()):
-            p.terminate()
-        ex.shutdown(wait=False, cancel_futures=True)
-        raise
-    ex.shutdown(wait=True)
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    except OSError:
+        pass
+
+
+MAX_ATTEMPTS = 2  # a file that was being analysed when its worker died twice is reported, not retried
+
+
+def _parallel(items: list, opts: Options, jobs: int, sink) -> list:
+    """Analyses `items` in worker processes. With `opts.isolate`, a worker that exceeds a file's time
+    budget is killed and that file reported as ERROR; the pool is rebuilt for the files still to do."""
+    ctx = multiprocessing.get_context("spawn")  # the same behaviour on Linux, macOS and Windows
+    results: list = [None] * len(items)
+    attempts = [0] * len(items)
+    mem = opts.max_memory if opts.isolate else 0
+    todo = list(range(len(items)))
+    stalls = 0
+    while todo:
+        q = ctx.Queue()
+        ex = ProcessPoolExecutor(max_workers=max(1, min(jobs, len(todo))), mp_context=ctx,
+                                 initializer=_init_worker, initargs=(q, mem))
+        running: dict = {}
+        killed = False
+        broken: set = set()
+        try:
+            futures = {ex.submit(_worker, i, items[i], opts): i for i in todo}
+            pending = set(futures)
+            while pending:
+                done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                _drain(q, sink, running)
+                for fu in done:
+                    i = futures[fu]
+                    if results[i] is not None:  # already reported as timed out
+                        continue
+                    try:
+                        rep = fu.result()
+                    except BrokenProcessPool:
+                        broken.add(i)
+                        continue
+                    except Exception as exc:  # a worker that dies must not turn into a missing file
+                        rep = _failed(items[i], exc)
+                    running.pop(i, None)
+                    results[i] = rep
+                    sink.finish(i, None if rep.format == "ignored" else rep.verdict)
+                if opts.isolate:
+                    now = time.monotonic()
+                    for i, (pid, t0) in list(running.items()):
+                        limit = budget(items[i], opts)
+                        if results[i] is None and now - t0 > limit:
+                            _kill(pid)
+                            killed = True
+                            running.pop(i)
+                            results[i] = _timed_out(items[i], limit)
+                            sink.finish(i, results[i].verdict)
+            _drain(q, sink, running)
+        except BaseException:
+            for p in list(getattr(ex, "_processes", {}).values()):
+                p.terminate()
+            ex.shutdown(wait=False, cancel_futures=True)
+            raise
+        ex.shutdown(wait=True)
+        # Files whose worker died with them were in `running`. When the scanner itself killed a worker
+        # for a timeout, the others lost their worker through no fault of their own and are not charged.
+        if not killed:
+            for i in broken:
+                if i in running:
+                    attempts[i] += 1
+                    if attempts[i] >= MAX_ATTEMPTS:
+                        results[i] = _failed(items[i], BrokenProcessPool())
+                        sink.finish(i, results[i].verdict)
+        left = [i for i in todo if results[i] is None]
+        stalls = stalls + 1 if len(left) == len(todo) else 0
+        if stalls >= 3:  # workers cannot even start: report every remaining file instead of looping
+            for i in left:
+                results[i] = _failed(items[i], BrokenProcessPool())
+                sink.finish(i, results[i].verdict)
+            left = []
+        todo = left
     return results
 
 
@@ -371,7 +482,7 @@ def _run(targets: list, opts: Options, shown: list, jobs: int = 1, sink=None, sk
             items.append(t)
     sink.begin([(t.get("label") or t["path"], _size(t["path"])) for t in items])
     try:
-        if jobs > 1 and len(items) > 1:
+        if (jobs > 1 and len(items) > 1) or (opts.isolate and items):
             results = _parallel(items, opts, min(jobs, len(items)), sink)
         else:
             results = []
