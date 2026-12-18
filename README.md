@@ -269,7 +269,7 @@ inside a disposable Firecracker micro-VM with no network device (Linux with KVM 
 
 ```bash
 bash fc-smoke.sh                     # once: downloads Firecracker, a guest kernel and image to ~/engine-b
-sudo apt install squashfs-tools      # once
+sudo apt install squashfs-tools bubblewrap   # once
 modelsentry behave --setup           # once: builds the guest OS image
 modelsentry behave model.gguf --json behave.json
 ```
@@ -277,6 +277,11 @@ modelsentry behave model.gguf --json behave.json
 The static scan runs first, and a model rated UNSAFE is not run. The battery uses random canaries,
 so its findings are deterministic: a canary in an answer proves the model disclosed what it was told
 to keep. `Clean` means these tests found nothing, not that the model is safe.
+
+Firecracker itself runs under bubblewrap, with no network and nothing of the host visible but its
+own binary, the kernel, the disk images and `/dev/kvm`, and inside a systemd user scope with memory,
+CPU and process limits when one is available. The output prints both lines (`VMM sandbox`, `Host
+limits`) so a run shows what protected it. `--no-sandbox` runs without bubblewrap; avoid it.
 
 ## Machine-readable findings
 

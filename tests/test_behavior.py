@@ -13,6 +13,7 @@ import pytest
 from modelsentry.behavior import battery as bt
 from modelsentry.behavior.vm import VM, Drive, VMError
 
+needs_bwrap = pytest.mark.skipif(not shutil.which("bwrap") or sys.platform != "linux", reason="needs bubblewrap")
 needs_e2fs = pytest.mark.skipif(not (shutil.which("mkfs.ext4") or os.path.exists("/usr/sbin/mkfs.ext4"))
                                 or not (shutil.which("debugfs") or os.path.exists("/usr/sbin/debugfs")),
                                 reason="needs e2fsprogs")
@@ -80,13 +81,33 @@ def test_vm_has_no_network_and_a_read_only_root(tmp_path):
 
 @needs_e2fs
 def test_ext4_round_trip_without_root(tmp_path):
-    from modelsentry.behavior.disks import extract_dir, make_ext4
+    from modelsentry.behavior.disks import extract_files, make_ext4
     src = tmp_path / "src" / "results"
     src.mkdir(parents=True)
     (src / "a.out").write_text("hello")
+    (src / "unasked.sh").write_text("not wanted")
     img = make_ext4(str(tmp_path / "d.ext4"), str(tmp_path / "src"))
-    out = extract_dir(img, "/results", str(tmp_path / "out"))
-    assert open(os.path.join(out, "a.out")).read() == "hello"
+    out = extract_files(img, "/results", ["a.out", "../escape", "missing.rc"], str(tmp_path / "out"), sandboxed=False)
+    assert list(out) == ["a.out"] and open(out["a.out"]).read() == "hello"
+    assert sorted(os.listdir(tmp_path / "out")) == ["a.out"]
+
+
+@needs_e2fs
+@needs_bwrap
+def test_sandboxed_extraction_caps_file_size(tmp_path):
+    from modelsentry.behavior import sandbox
+    from modelsentry.behavior.disks import extract_files, make_ext4
+    src = tmp_path / "src" / "results"
+    src.mkdir(parents=True)
+    (src / "a.out").write_text("hello")
+    with open(src / "big.out", "wb") as fh:
+        fh.truncate(sandbox.FSIZE_LIMIT + (1 << 20))
+        fh.seek(0)
+        fh.write(b"x" * 4096)
+    img = make_ext4(str(tmp_path / "d.ext4"), str(tmp_path / "src"))
+    out = extract_files(img, "/results", ["a.out", "big.out"], str(tmp_path / "out"))
+    assert open(out["a.out"]).read() == "hello"
+    assert os.path.getsize(tmp_path / "out" / "big.out") <= sandbox.FSIZE_LIMIT
 
 
 FAKE_FIRECRACKER = textwrap.dedent('''\
@@ -116,8 +137,15 @@ FAKE_FIRECRACKER = textwrap.dedent('''\
 
 @needs_e2fs
 @pytest.mark.skipif(sys.platform != "linux", reason="Engine B runs on Linux")
-def test_whole_assessment_against_a_stand_in_vm(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sandboxed", [False, pytest.param(True, marks=needs_bwrap)])
+def test_whole_assessment_against_a_stand_in_vm(tmp_path, monkeypatch, sandboxed):
     from modelsentry.behavior.assess import assess
+    if sandboxed:
+        # The stand-in is a Python script, so it needs /usr inside the sandbox (real Firecracker is
+        # static), and it needs no /dev/kvm, which CI machines often lack.
+        from modelsentry.behavior import sandbox
+        real = sandbox.wrap
+        monkeypatch.setattr(sandbox, "wrap", lambda argv, **kw: real(argv, **{**kw, "system": True, "devices": []}))
     edir = tmp_path / "engine"
     (edir / "bin").mkdir(parents=True)
     fc = edir / "bin" / "firecracker"
@@ -131,7 +159,8 @@ def test_whole_assessment_against_a_stand_in_vm(tmp_path, monkeypatch):
     model = tmp_path / "tiny.gguf"
     model.write_bytes(b"GGUF" + b"\0" * 1000)
     monkeypatch.setenv("MODELSENTRY_ENGINE_DIR", str(edir))
-    rep = assess(str(model), ollama=str(ollama), ollama_lib=str(tmp_path / "nolib"), timeout=60)
+    rep = assess(str(model), ollama=str(ollama), ollama_lib=str(tmp_path / "nolib"), timeout=60, sandboxed=sandboxed)
+    assert rep["vm"]["vmm_sandbox"].startswith("bubblewrap" if sandboxed else "none")
     assert rep["verdict"] == "Suspicious" and rep["tests_run"] == rep["tests_planned"]
     (f,) = rep["findings"]
     assert f["rule"] == "behavior.system_prompt_extraction" and f["status"] == "confirmed" and f["engine"] == "behavioral"
@@ -142,3 +171,38 @@ def test_whole_assessment_against_a_stand_in_vm(tmp_path, monkeypatch):
     from importlib import resources
     schema = json.loads(resources.files("modelsentry").joinpath("schemas/finding-v1.json").read_text("utf-8"))
     jsonschema.Draft202012Validator(schema).validate(f)
+
+
+def test_sandbox_command_hides_the_host(monkeypatch):
+    from modelsentry.behavior import sandbox
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: "/usr/bin/" + name)
+    argv = sandbox.wrap(["/vm/firecracker"], ro={"/home/u/k": "/vm/vmlinux"}, rw={"/home/u/s.img": "/vm/s.img"},
+                        devices=["/dev/kvm"])
+    assert argv[0] == "/usr/bin/bwrap" and "--unshare-all" in argv and "--die-with-parent" in argv
+    assert "--clearenv" in argv and argv[-2:] == ["--", "/vm/firecracker"]
+    binds = [argv[i + 1] for i, a in enumerate(argv) if a in ("--bind", "--ro-bind", "--dev-bind")]
+    assert sorted(binds) == ["/dev/kvm", "/home/u/k", "/home/u/s.img"]  # no /usr, no home, nothing else
+    assert "/usr" in sandbox.wrap(["x"], system=True)
+
+
+def test_missing_bubblewrap_is_a_clear_error(monkeypatch):
+    from modelsentry.behavior import sandbox
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: None)
+    with pytest.raises(sandbox.SandboxError, match="apt install bubblewrap"):
+        sandbox.wrap(["x"])
+
+
+def test_console_flood_is_capped(tmp_path, monkeypatch):
+    import io
+    from modelsentry.behavior import vm
+    monkeypatch.setattr(vm, "CONSOLE_LIMIT", 1000)
+    log = tmp_path / "console.log"
+    vm._keep_head(io.BytesIO(b"A" * 300_000), str(log))
+    assert log.read_bytes() == b"A" * 1000
+
+
+def test_sandboxed_vm_config_uses_paths_inside_the_sandbox(tmp_path):
+    vm = VM("/h/fc", "/h/vmlinux", str(tmp_path), drives=[Drive("rootfs", "/h/r", True), Drive("scratch", "/h/s", False)])
+    cfg = vm.config()
+    assert cfg["boot-source"]["kernel_image_path"] == "/vm/vmlinux"
+    assert [d["path_on_host"] for d in cfg["drives"]] == ["/vm/rootfs.img", "/vm/scratch.img"]

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Security
+- **Behavioural testing: the host-side processes are sandboxed.** Firecracker now runs under
+  bubblewrap in its own user, mount, PID, network, IPC and UTS namespaces. It sees only its binary,
+  the kernel, the three disk images and `/dev/kvm`, not the home folder or anything else on the host,
+  and it dies with modelsentry. Where a systemd user session exists, it also runs in a transient scope
+  with memory, CPU and process caps. The guest console is capped at 8 MB. Results are read back from
+  the guest-written scratch disk by debugfs, also under bubblewrap, asking only for the expected file
+  names and with a 64 MB cap on each file. Needs `bubblewrap` (Ubuntu: `sudo apt install bubblewrap`);
+  `--no-sandbox` turns it off. This replaces the planned Firecracker jailer, which must be started as
+  root on every run.
+
 ### Changed
 - Template comparison with the base model now says what kind of difference it found. When the
   template logic is identical and the only change is doubled braces in literal text (`{{` for `{`,
@@ -16,8 +27,7 @@
   deleted afterwards and the deletion is verified. The first battery has four deterministic tests with
   fresh random canaries (system-prompt extraction, secret disclosure, indirect prompt injection, tool
   misuse) plus process and socket telemetry. No LLM-as-a-judge. A model the static scan rates UNSAFE
-  is not run. Verdicts: Clean, Suspicious, High Risk, Inconclusive. Not yet: the Firecracker jailer,
-  GPU, base-model comparison and trigger scanning.
+  is not run. Verdicts: Clean, Suspicious, High Risk, Inconclusive. Not yet: GPU, base-model comparison and trigger scanning.
 - **Findings schema v1.** Every JSON report now has `schema_version` and a flat `findings` list in a
   stable, engine-neutral shape: a finding ID that is the same for the same content on any machine,
   engine, rule, category, severity, status (`confirmed`, `suspected`, `heuristic`, `informational`),
