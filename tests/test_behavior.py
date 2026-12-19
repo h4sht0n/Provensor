@@ -218,6 +218,8 @@ def _stand_in(tmp_path, monkeypatch, sandboxed):
     model.write_bytes(b"GGUF" + b"\0" * 1000)
     monkeypatch.setenv("MODELSENTRY_ENGINE_DIR", str(edir))
     from modelsentry.behavior import assess as assess_mod
+    from modelsentry.behavior import resources
+    monkeypatch.setattr(resources, "available_memory", lambda: 64 << 30)  # small CI machines still fit the stand-in
     (edir / assess_mod.STAMP).write_text(assess_mod._agent_sha())  # the guest image is current
     return edir, model, {"ollama": str(ollama), "ollama_lib": str(tmp_path / "nolib"), "timeout": 60}
 

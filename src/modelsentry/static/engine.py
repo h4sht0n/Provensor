@@ -558,8 +558,9 @@ _KINDS = {"model": None, "adapter": None, "projector": None, "template": "ollama
           "system": "ollama-system", "messages": "ollama-system"}
 
 
-def ollama_targets(root: str) -> list:
-    """One target per blob that an Ollama manifest refers to, with the digest it must have."""
+def ollama_targets(root: str, unique: bool = True) -> list:
+    """One target per blob that an Ollama manifest refers to, with the digest it must have. With
+    unique=False, a blob that several models share is listed once for each of them."""
     out, seen = [], {}
     mdir = os.path.join(root, "manifests")
     for mpath in _walk(mdir):
@@ -581,10 +582,21 @@ def ollama_targets(root: str) -> list:
             if kind not in _KINDS or not m:
                 continue
             blob = os.path.join(root, "blobs", "sha256-" + m.group(1))
-            if blob in seen:
+            if unique and blob in seen:
                 continue
             seen[blob] = True
             out.append({"path": blob, "label": f"Ollama {model} ({kind})", "sha": m.group(1), "hint": _KINDS[kind]})
+    return out
+
+
+def ollama_models(roots: list | None = None) -> dict:
+    """Ollama model names ("name:tag", or "user/name:tag" outside the library) to their weights file."""
+    out = {}
+    for root in ollama_roots() if roots is None else roots:
+        for t in ollama_targets(root, unique=False):
+            m = re.fullmatch(r"Ollama (.+) \(model\)", t["label"])
+            if m and m.group(1) not in out and os.path.isfile(t["path"]):
+                out[m.group(1)] = t["path"]
     return out
 
 

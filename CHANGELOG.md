@@ -3,6 +3,17 @@
 ## Unreleased
 
 ### Added
+- **Behavioural pre-flight, automatic sizing and batches.** Before `behave` builds anything, it compares
+  the VM's memory (plus 2 GiB left to the host) and the working disk it needs with what the machine
+  has free now. A run that cannot fit is not started and gets the verdict `Not run`, with the reason
+  and advice, instead of being killed part-way and ending Inconclusive. vCPUs (4 to 16, by model
+  size and host cores) and the time limit (by model size and test count, at least 30 minutes) are now
+  set per model; `--vcpus`, `--mem-mib` and `--timeout` still win, and the JSON report records the
+  plan under `preflight`. `behave` takes several models, Ollama names (`ollama:NAME[:TAG]`) and
+  `ollama:all`; each model runs in its own fresh VM, one at a time, a model the static scan rates
+  UNSAFE or that does not fit is skipped with its reason, and the run ends with a summary. `--json`
+  writes a list for a batch. Exit code 2 if any model had findings, 3 if any was Inconclusive or
+  Not run.
 - **In-depth guidance for every finding.** Each of the 40 static checks and every behavioural rule
   now has a guidance entry: what was found in plain language, why it matters, numbered steps to fix
   it, when not to use the model at all, and links to public references (OWASP Top 10 for LLM
