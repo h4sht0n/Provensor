@@ -204,6 +204,9 @@ def open_regular(path: str):
         raise
 
 
+MAX_SAME_FINDING = 25  # per file: one problem repeated across thousands of tensors is listed 25 times
+
+
 @dataclass
 class Finding:
     check: str
@@ -239,6 +242,7 @@ class FileReport:
     sanitizer: str = ""  # "gguf" | "torch" | ""
     seconds: float = 0.0
     suppressed: list = field(default_factory=list)
+    _kinds: dict = field(default_factory=dict, repr=False, compare=False)  # findings seen per (check, severity, title)
 
     def declare(self, *ids: str) -> None:
         for i in ids:
@@ -251,6 +255,13 @@ class FileReport:
                     rec or REC.get(check, ""))
         key = (f.check, f.severity, f.title, f.evidence, f.location)
         if any((g.check, g.severity, g.title, g.evidence, g.location) == key for g in self.findings):
+            return
+        kind = (f.check, f.severity, f.title)
+        seen = self._kinds.get(kind, 0)
+        self._kinds[kind] = seen + 1
+        if seen >= MAX_SAME_FINDING:  # counted and summarised in finalize(), not listed one by one
+            if severity != "info":
+                self.checks[check].status = "finding"
             return
         self.findings.append(f)
         if severity != "info":
@@ -280,6 +291,11 @@ class FileReport:
         return max((SEV_RANK[f.severity] for f in self.findings), default=-1)
 
     def finalize(self) -> "FileReport":
+        for (check, severity, title), n in self._kinds.items():
+            if n > MAX_SAME_FINDING:
+                self.note(check, f"{n - MAX_SAME_FINDING:,} more {severity} finding(s) titled \"{title}\" are not "
+                                 f"listed; the first {MAX_SAME_FINDING} are")
+        self._kinds = {}
         mx = self.max_severity()
         if mx >= 3:
             self.verdict = "UNSAFE"

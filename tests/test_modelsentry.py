@@ -59,7 +59,8 @@ def test_overlapping_and_out_of_bounds_tensors(tmp_path):
         sanitize_gguf(p, str(tmp_path / "out.gguf"))
     assert not (tmp_path / "out.gguf").exists()
     r = scan(gguf(tmp_path, "o.gguf", tensors=[("a", (64,), 24, b"\1" * 64)], tensor_infos=[info("big", 0)]))
-    assert "Tensor data lies outside the file" in titles(r)
+    assert "File is not complete" in [f.title for f in r.findings] and r.verdict == "INCOMPLETE"  # never PASS
+    assert r.checks["gguf.tensors"].flag == "partial" and r.checks["gguf.weights"].status == "not_run"
 
 
 def test_dimension_bomb_is_rejected_fast(tmp_path):

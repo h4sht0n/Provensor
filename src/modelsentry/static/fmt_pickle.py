@@ -348,6 +348,15 @@ def scan_pickle(rep, f, size, path, opts) -> None:
     if res.error and res.ops < 3 and not res.imports and not _looks_like_pickle(head):
         rep.format = "unknown"  # not a pickle after all
         return
+    if (not res.imports and not res.unresolved and not res.ext and res.ops <= 16 and res.streams <= 1 and not _looks_like_pickle(head)
+            and head != LEGACY_TORCH and size >= 1 << 20 and res.trailing > 0.99 * size):
+        # A few bytes that happen to read as opcodes, then megabytes of something else: another binary
+        # format under a pickle-style name (.bin is also used for raw weights). It imports nothing,
+        # so it could not run code even if a pickle loader did read it.
+        rep.format = "unknown"
+        rep.info["note"] = ("not a pickle: the file only shares a pickle-style name (.bin, .pt, ...). Its format is "
+                            "not one this scanner analyses")
+        return
     legacy = head == LEGACY_TORCH
     rep.info.update({"pickles": res.streams, "opcodes": res.ops, "legacy PyTorch file": legacy})
     report_pickle(rep, res, legacy_torch=legacy)

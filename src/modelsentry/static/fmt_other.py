@@ -61,12 +61,21 @@ def scan_safetensors(rep, f, size, path, opts) -> None:
                 "Parsers disagree on which copy wins.", ", ".join(map(str, dups[:8])))
     meta = hdr.pop("__metadata__", None)
     data_len = size - 8 - n
+    # A header that places tensors past the end of the file means the file stops early: an unfinished
+    # or interrupted download. The bytes that are there belong to the tensors the header lists, so
+    # nothing is "after the last tensor"; the file is simply not all there yet.
+    declared = max((t["data_offsets"][1] for t in hdr.values()
+                    if isinstance(t, dict) and isinstance(t.get("data_offsets"), list) and len(t["data_offsets"]) == 2
+                    and all(isinstance(v, int) and not isinstance(v, bool) for v in t["data_offsets"])
+                    and 0 <= t["data_offsets"][0] <= t["data_offsets"][1]), default=0)
+    truncated = declared > data_len
+    limit = declared if truncated else data_len
     spans = []
     for name, t in hdr.items():
         try:
             b, e = t["data_offsets"]
             shape = t["shape"]
-            if not (isinstance(b, int) and isinstance(e, int) and 0 <= b <= e <= data_len):
+            if not (isinstance(b, int) and isinstance(e, int) and 0 <= b <= e <= limit):
                 raise ValueError("offsets outside the file")
             if not all(isinstance(d, int) and d >= 0 for d in shape):
                 raise ValueError("bad shape")
@@ -82,6 +91,16 @@ def scan_safetensors(rep, f, size, path, opts) -> None:
             spans.append((b, e))
         except (KeyError, TypeError, ValueError) as exc:
             rep.add("st.layout", "medium", "Inconsistent tensor entry", safe(exc, 160), name)
+    if truncated:
+        part = " The name ends in .incomplete, which download tools give to files they have not finished." \
+            if str(path).endswith(".incomplete") else ""
+        rep.add("st.layout", "info", "File is not complete",
+                f"The header lists {fmt_size(declared)} of tensor data and the file holds {fmt_size(data_len)} "
+                f"({100 * data_len / declared:.1f}%). This is what an unfinished or interrupted download looks like; "
+                f"loaders reject the file as it is.{part}")
+        rep.partial("st.layout", f"the file is incomplete: {fmt_size(data_len)} of {fmt_size(declared)} of tensor data "
+                                 "are present. Finish or repeat the download, then scan again")
+        rep.info["complete"] = f"no: {100 * data_len / declared:.1f}% of the tensor data is present"
     spans.sort()
     pos = gaps = overlaps = 0
     for b, e in spans:
