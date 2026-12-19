@@ -105,12 +105,19 @@
     first bytes happen to parse as three opcodes. A file with no imports, at most 16 opcodes and
     over 99% of its bytes after them is now UNSUPPORTED ("not a pickle"), not REVIEW. Anything
     with an import is still analysed as a pickle.
-  - "Unused weight blocks hold encrypted-looking data" fired on ordinary K-quant models. When a
-    block's scale rounds to zero, llama.cpp's quantiser leaves the previous block's values in place
-    (`if (!d) continue;` in ggml-quants.c), and 4- and 6-bit values are as uniform as ciphertext.
-    Blocks whose values repeat the block before them carry no information and are no longer
-    counted; only blocks that do not repeat are tested, and their remaining free bytes are still
-    searched for programs and text. Findings now name the tensors, their type and the counts.
+  - "Unused weight blocks hold encrypted-looking data" fired on ordinary K-quant models, above all
+    on the expert layers of mixture-of-experts models. When all of a block's weights are too small
+    for its 16-bit scale, the scale is stored as zero, but llama.cpp's quantiser still writes the
+    block's 4- to 6-bit values and its per-group scale indices (`quantize_row_q*_K_ref` in
+    ggml-quants.c), and those are as uniform as ciphertext. Such blocks keep a mark: the largest
+    scale index takes the highest value its field can hold. A tensor whose zero-scale blocks carry
+    that mark in at least 90% of cases is now treated as quantiser output: its bytes are still
+    searched for programs and text but no longer measured for randomness. Random bytes carry the
+    mark in about 1 block in 70 (Q4_K, Q5_K) to 2 in 5 (Q2_K, Q3_K). The mark can be forged, so
+    this explains leftovers and does not prove them harmless; `sanitize --scrub-weights` removes
+    them either way. Blocks that repeat the block before them are also not measured. Findings name
+    the tensors, their type and the counts. (An earlier note here said the quantiser leaves the
+    previous block's values in place. That was a misreading of the source.)
 - One problem repeated across a file is listed 25 times; the rest are counted in the check's note.
 - A policy's `required_checks` counted the embedded-executable search as "did not run" on pickle,
   PyTorch and Keras files, where it does not apply (those are read opcode by opcode or entry by
