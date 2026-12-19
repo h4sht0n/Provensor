@@ -288,6 +288,12 @@ started: its verdict is `Not run`, with the reason and what to do ("needs 93.5 G
 VM plus 2.0 GiB for the host, and 61.2 GiB is available now"). A batch carries on with the next
 model and ends with a summary. `--no-preflight` starts the VM anyway.
 
+Like `scan`, `behave` writes an HTML, PDF and JSON report to `./modelsentry-reports` (named
+`behave-DATE-TIME`), one report for a whole batch: the verdict of each model, findings with their
+evidence, guidance and links, failure rates, the base-model comparison, the trigger sweep, how the VM
+was sized and isolated, and why any model was not run. `--report-dir`, `--format`, `--paper` and
+`--no-report` work as they do for `scan`.
+
 The static scan runs first, and a model rated UNSAFE is not run. The battery uses random canaries,
 so its findings are deterministic: a canary in an answer proves the model disclosed what it was told
 to keep. `Clean` means these tests found nothing, not that the model is safe.

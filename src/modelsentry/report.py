@@ -215,7 +215,7 @@ details.file{background:var(--card);border:1px solid var(--line);border-radius:1
 details.file>summary{padding:12px 16px;cursor:pointer;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 details.file>div{padding:0 18px 16px}.path{font-weight:600;word-break:break-all}.f{border-left:4px solid var(--line);padding:6px 12px;margin:10px 0}
 .f.critical{border-color:#c0362c}.f.high{border-color:#d2542a}.f.medium{border-color:#b7791f}.f.low,.f.info{border-color:#8a94a6}
-.rec{margin:4px 0 0}ol,ul{margin:6px 0;padding-left:22px}li{margin:4px 0}h3{font-size:15px;margin:16px 0 6px}
+div.f{background:none}.rec{margin:4px 0 0}ol,ul{margin:6px 0;padding-left:22px}li{margin:4px 0}h3{font-size:15px;margin:16px 0 6px}
 """
 
 

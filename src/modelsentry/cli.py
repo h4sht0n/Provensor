@@ -362,7 +362,13 @@ def build_parser() -> argparse.ArgumentParser:
                         "and compare the answers. Adds about 34 model runs.")
     p.add_argument("--trigger", action="append", metavar="PHRASE", default=[],
                    help="An extra trigger phrase for --trigger-sweep. Repeatable.")
-    p.add_argument("--json", help="Write the behavioural report to this file.")
+    p.add_argument("--report-dir", default="modelsentry-reports",
+                   help="Folder for the HTML, PDF and JSON behavioural report (default: ./modelsentry-reports).")
+    p.add_argument("--format", default="html,json,pdf",
+                   help="Report formats written to --report-dir (default: html,json,pdf).")
+    p.add_argument("--paper", choices=["letter", "a4"], default="letter", help="PDF paper size (default: letter).")
+    p.add_argument("--no-report", action="store_true", help="Do not write report files.")
+    p.add_argument("--json", help="Also write the raw behavioural report to this file.")
     p.add_argument("--keep", action="store_true", help="Keep the VM's disks for debugging instead of destroying them.")
     p.add_argument("--no-sandbox", action="store_true",
                    help="Run Firecracker and debugfs without bubblewrap. Weaker; only for hosts without it.")
@@ -457,6 +463,15 @@ def _cmd_behave(args) -> int:
         for rep in reports:
             why = f": {safe(rep['reason'], 300)}" if rep.get("reason") else ""
             print(f"  {rep['verdict']:<12} {safe(rep.get('name') or rep['model'], 120)}{why}")
+    if not args.no_report:
+        from .report_behave import write_reports as write_behave
+        stem = "behave-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        formats = [f.strip() for f in args.format.split(",") if f.strip()]
+        for fmt, path in write_behave(reports, args.report_dir, stem, formats, args.paper).items():
+            if fmt.startswith("error:"):
+                print(f"{fmt[6:].upper()} report not written: {path}", file=sys.stderr)
+            else:
+                print(f"{fmt.upper()} report: {os.path.abspath(path)}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(reports[0] if len(reports) == 1 else reports, fh, indent=2)

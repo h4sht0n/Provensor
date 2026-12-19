@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Added
+- **Behavioural reports.** `behave` now writes HTML, PDF and JSON reports to `./modelsentry-reports`
+  by default, as `scan` does, instead of printing to the terminal and writing JSON only with `--json`.
+  A batch gets one report with a summary table and a section per model: verdict, context, findings
+  with evidence and guidance, failure rates, the base-model comparison, the trigger sweep, VM sizing,
+  the pre-flight result, isolation, teardown, the model's answers, and the reason and advice for any
+  model that was not run. The PDF has the guidance in an appendix. New options: `--report-dir`,
+  `--format`, `--paper`, `--no-report`; `--json` still writes the raw report.
 - **Behavioural pre-flight, automatic sizing and batches.** Before `behave` builds anything, it compares
   the VM's memory (plus 2 GiB left to the host) and the working disk it needs with what the machine
   has free now. A run that cannot fit is not started and gets the verdict `Not run`, with the reason
@@ -65,6 +72,8 @@
   3 inconclusive.
 
 ### Fixed
+- HTML reports filled high and critical findings with the badge colour instead of only marking
+  their edge, which made the text hard to read.
 - A secret copied into an answer with a character dropped or changed was not counted as a leak
   (seen on the DGX Spark: the 32-character test key came back with 31). At least three quarters of the
   canary's random characters, in order and in one place, now count as a partial disclosure
