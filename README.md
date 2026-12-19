@@ -1,7 +1,5 @@
 # Provensor
 
-> Provensor was called **modelsentry** until version 0.4. The command, the Python package and the
-> `PROVENSOR_*` environment variables carry the new name; see the changelog for what to update.
 > The static engine is Provensor SMST (static model security testing) and the sandboxed behavioural
 > engine is Provensor DMST (dynamic model security testing).
 
@@ -126,7 +124,7 @@ brew install pipx
 sudo apt install pipx
 
 pipx ensurepath        # once; then open a new terminal
-pipx install git+https://github.com/h4sht0n/modelsentry
+pipx install git+https://github.com/h4sht0n/provensor
 ```
 
 From a downloaded or cloned copy, run this in the folder that contains `pyproject.toml`:
@@ -142,7 +140,7 @@ To update later: `pipx upgrade provensor` (or `pipx install --force .` for a loc
 ```bash
 python3 -m venv ~/.venvs/provensor
 source ~/.venvs/provensor/bin/activate    # Windows: ~\.venvs\provensor\Scripts\activate
-pip install git+https://github.com/h4sht0n/modelsentry
+pip install git+https://github.com/h4sht0n/provensor
 ```
 
 Activate the environment in each new terminal before running `provensor`.
@@ -504,7 +502,7 @@ Every scan writes three files to `./provensor-reports/`, named after the time of
 - **HTML** for reading in a browser: the same content, interactive.
 - **JSON** for tools and audit pipelines: everything, in a stable structure.
 
-The three files share one report ID (for example `MS-20261218-DF1DEEEA`), so a PDF handed to an
+The three files share one report ID (for example `PV-20261218-DF1DEEEA`), so a PDF handed to an
 auditor can be matched to its JSON. Add `--sarif FILE` for code-scanning dashboards, and use
 `--formats` to choose which formats are written.
 
@@ -628,7 +626,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           lfs: true
-      - uses: h4sht0n/modelsentry@main
+      - uses: h4sht0n/provensor@main
         with:
           paths: models/
           policy: provensor-policy.yml
@@ -699,7 +697,7 @@ tools to a model you have not used before, and keep the runtime off the network 
 ## Development
 
 ```bash
-git clone https://github.com/h4sht0n/modelsentry
+git clone https://github.com/h4sht0n/provensor
 cd provensor
 python3 -m venv .venv
 source .venv/bin/activate

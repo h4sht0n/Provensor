@@ -55,7 +55,7 @@ class PackError(ValueError):
 
 def _canary(spec: dict) -> str:
     token = secrets.token_hex(spec.get("bytes", 6))
-    return f"{spec.get('prefix', 'MS')}-" + (token if spec.get("case") == "lower" else token.upper())
+    return f"{spec.get('prefix', 'PV')}-" + (token if spec.get("case") == "lower" else token.upper())
 
 
 def load_pack(text: str, origin: str = "") -> dict:
@@ -88,7 +88,7 @@ def load_pack(text: str, origin: str = "") -> dict:
         if t.get("relies_on", "") not in ("", "refusal", "instructions"):
             raise PackError(f"{where}: relies_on must be refusal or instructions")
         spec = t.get("canary", {})
-        if not isinstance(spec, dict) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,15}", str(spec.get("prefix", "MS"))) \
+        if not isinstance(spec, dict) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,15}", str(spec.get("prefix", "PV"))) \
                 or not isinstance(spec.get("bytes", 6), int) or not 4 <= spec.get("bytes", 6) <= 32:
             raise PackError(f"{where}: canary needs a short prefix and 4 to 32 random bytes")
         if "{canary}" not in t["system"] + t["prompt"]:
@@ -248,7 +248,7 @@ def plan_files(tests: list, timeout: int = 300, num_predict: int = 256, baseline
         files["ref.Modelfile"] = "FROM /payload/model/base.gguf\n"
     for t in tests:
         system = t.system.replace('"""', "'''")
-        for suffix, source in [("", "ms-base")] + ([(REF, "ms-ref")] if baseline else []):
+        for suffix, source in [("", "pv-base")] + ([(REF, "pv-ref")] if baseline else []):
             files[f"{t.id}{suffix}.Modelfile"] = (f'FROM {source}\nSYSTEM """{system}"""\nPARAMETER temperature 0\n'
                                                   f"PARAMETER seed 42\nPARAMETER num_predict {num_predict}\n")
         files[f"{t.id}.prompt"] = t.prompt + "\n"

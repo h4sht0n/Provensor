@@ -140,7 +140,7 @@ def test_pdf_report_is_built_and_hostile_text_is_inert(tmp_path):
     render_pdf(scan, str(out), "a4")
     raw = out.read_bytes()
     assert raw.startswith(b"%PDF-") and raw.rstrip().endswith(b"%%EOF") and len(raw) > 5000
-    assert scan.report_id.startswith("MS-") and to_dict(scan)["report_id"] == scan.report_id
+    assert scan.report_id.startswith("PV-") and to_dict(scan)["report_id"] == scan.report_id
     if shutil.which("pdftotext"):
         text = subprocess.run(["pdftotext", str(out), "-"], capture_output=True, text=True).stdout
         assert "<img" in text and "Model Security Scan Report" in text and "Page 1 of" in text

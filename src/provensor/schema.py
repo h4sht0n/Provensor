@@ -65,7 +65,7 @@ def finding_id(rule: str, sha256: str, path: str, location: str, title: str, evi
     """Stable across runs and machines for the same content: it hashes the rule, the file's content
     hash (or its path when no hash was computed), where in the file the finding is, and its evidence."""
     key = "\x1f".join((rule, sha256 or "path:" + path, location, title, evidence))
-    return "MS-" + hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:20].upper()
+    return "PV-" + hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:20].upper()
 
 
 def export_finding(rep, f, scan_options: dict) -> dict:

@@ -636,12 +636,6 @@ def _self_test(args) -> int:
     return {"PASS": 0, "INCONCLUSIVE": 3}.get(rep["result"], 2)
 
 
-def old_name(argv=None) -> int:
-    """The `modelsentry` command, kept for one release so existing scripts keep working."""
-    print("modelsentry is now provensor. This command still works for now; please switch to `provensor`.", file=sys.stderr)
-    return main(argv)
-
-
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "quarantine" and args.action != "list" and not args.id:

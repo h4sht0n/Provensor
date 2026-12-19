@@ -437,7 +437,7 @@ def stream_scan(f, start: int, length: int, hasher=None, sigs: bool = True, scri
     pool = None
     if threads > 1 and length >= PARALLEL_MIN:
         from concurrent.futures import ThreadPoolExecutor
-        pool = ThreadPoolExecutor(max_workers=threads, thread_name_prefix="ms-scan")
+        pool = ThreadPoolExecutor(max_workers=threads, thread_name_prefix="pv-scan")
     f.seek(start)
     nonzero, samp, hits, carry = 0, b"", [], b""
     seen = set()

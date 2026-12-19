@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/h4sht0n/modelsentry/schemas/finding-v1.json",
+  "$id": "https://github.com/h4sht0n/provensor/schemas/finding-v1.json",
   "title": "provensor finding, schema version 1",
   "type": "object",
   "additionalProperties": false,
@@ -8,7 +8,7 @@
                "confidence", "title", "evidence", "artifact", "remediation", "reproduce"],
   "properties": {
     "schema_version": {"const": "1.0"},
-    "id": {"type": "string", "pattern": "^MS-[0-9A-F]{20}$"},
+    "id": {"type": "string", "pattern": "^PV-[0-9A-F]{20}$"},
     "engine": {"enum": ["static", "behavioral"]},
     "rule": {"type": "string", "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)+$"},
     "rule_title": {"type": "string"},

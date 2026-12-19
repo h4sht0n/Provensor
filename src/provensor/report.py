@@ -92,7 +92,7 @@ def ensure_report_id(scan) -> str:
         for r in scan.files:
             h.update(f"{r.path}|{r.sha256}|{r.verdict}|{len(r.findings)}".encode())
         day = scan.started[:10].replace("-", "")
-        scan.report_id = f"MS-{day}-{h.hexdigest()[:8].upper()}"
+        scan.report_id = f"PV-{day}-{h.hexdigest()[:8].upper()}"
     return scan.report_id
 
 

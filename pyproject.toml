@@ -16,7 +16,6 @@ dev = ["pytest", "jsonschema>=4.18"]
 
 [project.scripts]
 provensor = "provensor.cli:main"
-modelsentry = "provensor.cli:old_name"
 
 [tool.setuptools.packages.find]
 where = ["src"]

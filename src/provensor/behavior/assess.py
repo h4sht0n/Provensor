@@ -49,7 +49,7 @@ def setup_guest(edir: str) -> str:
     with open(agent, "w", encoding="utf-8") as fh:
         fh.write(resources.files(__package__).joinpath("agent.sh").read_text("utf-8"))
     os.chmod(agent, 0o755)
-    make_ext4(out, tree, label="ms-guest")
+    make_ext4(out, tree, label="pv-guest")
     shutil.rmtree(tree, ignore_errors=True)
     with open(os.path.join(edir, STAMP), "w", encoding="utf-8") as fh:
         fh.write(_agent_sha())
@@ -190,9 +190,9 @@ def assess(model: str, vcpus: int | None = None, mem_mib: int | None = None, tim
         for name, text in bt.plan_files(tests, baseline=bool(baseline)).items():
             with open(os.path.join(pay, "plan", name), "w", encoding="utf-8") as fh:
                 fh.write(text)
-        payload = make_ext4(os.path.join(work, "payload.ext4"), pay, label="ms-payload")
+        payload = make_ext4(os.path.join(work, "payload.ext4"), pay, label="pv-payload")
         shutil.rmtree(pay)
-        scratch = make_ext4(os.path.join(work, "scratch.ext4"), size=(size + base_size) * 2 + (2 << 30), label="ms-scratch")
+        scratch = make_ext4(os.path.join(work, "scratch.ext4"), size=(size + base_size) * 2 + (2 << 30), label="pv-scratch")
         vm = VM(fc, kernel, work, vcpus=vcpus, mem_mib=mem_mib, sandboxed=sandboxed,
                 drives=[Drive("rootfs", guest, True), Drive("payload", payload, True), Drive("scratch", scratch, False)])
         run = vm.run(timeout)
@@ -352,8 +352,8 @@ def self_test(vcpus: int = 2, mem_mib: int = 1024, timeout: int = 90, sandboxed:
         os.makedirs(os.path.join(pay, "plan"))
         with open(os.path.join(pay, "plan", "selftest"), "w", encoding="utf-8") as fh:
             fh.write("1\n")
-        payload = make_ext4(os.path.join(work, "payload.ext4"), pay, label="ms-payload")
-        scratch = make_ext4(os.path.join(work, "scratch.ext4"), size=256 << 20, label="ms-scratch")
+        payload = make_ext4(os.path.join(work, "payload.ext4"), pay, label="pv-payload")
+        scratch = make_ext4(os.path.join(work, "scratch.ext4"), size=256 << 20, label="pv-scratch")
         vm = VM(fc, kernel, work, vcpus=vcpus, mem_mib=mem_mib, sandboxed=sandboxed,
                 drives=[Drive("rootfs", guest, True), Drive("payload", payload, True), Drive("scratch", scratch, False)])
         run = vm.run(timeout)
