@@ -3,20 +3,10 @@
 ## Unreleased
 
 ### Changed
-- **The tool is now called Provensor** (formerly modelsentry). What changes for you:
-  - The command is `provensor`. `modelsentry` still works in this release and prints a reminder.
-  - The Python package is `provensor` (`import provensor`, `python -m provensor`). After pulling,
-    run `pip install -e .` again in your environment.
-  - Environment variables start with `PROVENSOR_` (`PROVENSOR_CACHE_DIR`, `PROVENSOR_QUARANTINE`,
-    `PROVENSOR_ENGINE_DIR`, `PROVENSOR_HUB`, and in CI `PROVENSOR_POLICY`, `PROVENSOR_PATHS`,
-    `PROVENSOR_FAIL_ON`, `PROVENSOR_VERSION`). The old `MODELSENTRY_` names are no longer read.
-  - Reports go to `provensor-reports/` by default. The result cache moves to `~/.cache/provensor`,
-    so the first scan after the update is a full one. Quarantined files in `~/.modelsentry` stay
-    reachable; new installs use `~/.provensor`.
-  - The GitLab template is `ci/gitlab-provensor.yml`. SARIF properties are `provensorFindingId` and
-    `provensorPolicy`.
-  - Unchanged: report and finding ids (`MS-…`, `MSB-…`), so suppressions keep working; the engine
-    folder `~/engine-b`; the repository address `github.com/h4sht0n/modelsentry`.
+- Report ids start with `PV-` (static) and `PVB-` (behavioural), and finding ids with `PV-`.
+  A suppression file that lists finding ids needs the new ids from a fresh scan.
+- The guest agent changed, so run `provensor behave --setup` once before the next behavioural run.
+- The repository address is `github.com/h4sht0n/provensor`.
 
 ### Added
 - **Policies (`--policy FILE`).** An organisation's rules in a versioned YAML or JSON file: the
@@ -26,7 +16,7 @@
   policy, checked before scanning). Every report shows the result and each violation; SARIF has one
   error per violation, so code scanning marks the file; the policy file's SHA-256 is recorded.
   `remote --download` releases files only when the policy is met.
-- **CI integrations.** The repository is a GitHub Action (`uses: h4sht0n/modelsentry@main`): it
+- **CI integrations.** The repository is a GitHub Action (`uses: h4sht0n/provensor@main`): it
   scans, writes a summary to the job page, uploads SARIF to code scanning and fails the job by policy.
   `ci/gitlab-provensor.yml` is a GitLab CI template; `ci/policy-example.yml` an example policy.
 - **Markdown summary** (`--markdown FILE`, or `md` in `--formats`; `sarif` works there too) for

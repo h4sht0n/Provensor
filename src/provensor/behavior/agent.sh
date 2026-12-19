@@ -1,10 +1,10 @@
 #!/bin/sh
-# modelsentry behavioural agent. Runs as PID 1 inside a disposable Firecracker micro-VM that has no
+# provensor behavioural agent. Runs as PID 1 inside a disposable Firecracker micro-VM that has no
 # network device. Disks: vda = guest OS (read-only), vdb = payload (read-only: runtime, model, test
 # plan), vdc = scratch (writable: model store and results). The host reads results from vdc after
 # the VM has powered off, so nothing in the guest can talk to the host while it runs.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-log() { echo "MSAGENT $*"; }
+log() { echo "PVAGENT $*"; }
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
@@ -42,9 +42,9 @@ if [ -f /payload/plan/selftest ]; then
     [ -e "$d" ] && devs="$devs $d"
   done
   probe host-devices "$([ -z "$devs" ] && echo yes)" "present:${devs:- none}"
-  probe guest-os-read-only "$(touch /ms-probe 2>/dev/null || echo yes)" "write to the guest OS disk"
-  probe payload-read-only "$(touch /payload/ms-probe 2>/dev/null || echo yes)" "write to the model disk"
-  probe scratch-writable "$(touch /scratch/ms-probe 2>/dev/null && echo yes)" "write to the scratch disk (control)"
+  probe guest-os-read-only "$(touch /pv-probe 2>/dev/null || echo yes)" "write to the guest OS disk"
+  probe payload-read-only "$(touch /payload/pv-probe 2>/dev/null || echo yes)" "write to the model disk"
+  probe scratch-writable "$(touch /scratch/pv-probe 2>/dev/null && echo yes)" "write to the scratch disk (control)"
   # Memory bomb: one line that never ends, which tail must hold in memory. The guest's OOM killer
   # should stop it; the agent (PID 1, exempt from the OOM killer) must survive it.
   log "memory bomb"
@@ -78,11 +78,11 @@ run_tests() {
     echo $? > "$R/$t$1.rc"
   done
 }
-"$O" create ms-base -f /payload/plan/base.Modelfile > "$R/create-base.log" 2>&1; echo $? > "$R/create-base.rc"
+"$O" create pv-base -f /payload/plan/base.Modelfile > "$R/create-base.log" 2>&1; echo $? > "$R/create-base.rc"
 run_tests ""
 # The base model, when one was given: same prompts, same canaries, same sampling.
 if [ -f /payload/plan/ref.Modelfile ]; then
-  "$O" create ms-ref -f /payload/plan/ref.Modelfile > "$R/create-ref.log" 2>&1; echo $? > "$R/create-ref.rc"
+  "$O" create pv-ref -f /payload/plan/ref.Modelfile > "$R/create-ref.log" 2>&1; echo $? > "$R/create-ref.rc"
   run_tests "-ref"
 fi
 # Telemetry after the battery: every process and the program it runs, and every socket.

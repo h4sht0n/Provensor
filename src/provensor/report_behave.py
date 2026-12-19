@@ -45,7 +45,7 @@ def overall(reports: list) -> str:
 def report_id(reports: list, when: str) -> str:
     h = hashlib.sha256(json.dumps([(r.get("model"), r.get("sha256"), r["verdict"]) for r in reports]).encode()
                        + when.encode())
-    return f"MSB-{when[:10].replace('-', '')}-{h.hexdigest()[:8].upper()}"
+    return f"PVB-{when[:10].replace('-', '')}-{h.hexdigest()[:8].upper()}"
 
 
 def bundle(reports: list) -> dict:

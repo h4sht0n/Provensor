@@ -79,13 +79,13 @@ def _fonts() -> dict:
     for regular, bold, mono in _FONT_SETS:
         if all(os.path.isfile(p) for p in (regular, bold, mono)):
             try:
-                fonts = {"sans": TTFont("MS-Sans", regular), "bold": TTFont("MS-Sans-Bold", bold),
-                         "mono": TTFont("MS-Mono", mono)}
+                fonts = {"sans": TTFont("PV-Sans", regular), "bold": TTFont("PV-Sans-Bold", bold),
+                         "mono": TTFont("PV-Mono", mono)}
                 for f in fonts.values():
                     pdfmetrics.registerFont(f)
-                pdfmetrics.registerFontFamily("MS-Sans", normal="MS-Sans", bold="MS-Sans-Bold",
-                                              italic="MS-Sans", boldItalic="MS-Sans-Bold")
-                _FONTS.update(sans="MS-Sans", bold="MS-Sans-Bold", mono="MS-Mono",
+                pdfmetrics.registerFontFamily("PV-Sans", normal="PV-Sans", bold="PV-Sans-Bold",
+                                              italic="PV-Sans", boldItalic="PV-Sans-Bold")
+                _FONTS.update(sans="PV-Sans", bold="PV-Sans-Bold", mono="PV-Mono",
                               cover={k: set(v.face.charToGlyph) for k, v in fonts.items()})
                 return _FONTS
             except Exception:

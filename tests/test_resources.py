@@ -178,5 +178,5 @@ def test_behavioural_reports_are_written_in_every_format(tmp_path):
     assert set(paths) == {"html", "json", "pdf"}
     doc = json.loads(open(paths["json"]).read())
     assert doc["verdict"] == "High Risk" and doc["counts"]["Not run"] == 1 and len(doc["findings"]) == 1
-    assert doc["report_id"].startswith("MSB-")
+    assert doc["report_id"].startswith("PVB-")
     assert open(paths["pdf"], "rb").read(5) == b"%PDF-"

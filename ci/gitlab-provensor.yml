@@ -2,7 +2,7 @@
 # PROVENSOR_POLICY):
 #
 #   include:
-#     - remote: https://raw.githubusercontent.com/h4sht0n/modelsentry/main/ci/gitlab-provensor.yml
+#     - remote: https://raw.githubusercontent.com/h4sht0n/provensor/main/ci/gitlab-provensor.yml
 #   variables:
 #     PROVENSOR_PATHS: models/
 #     PROVENSOR_POLICY: provensor-policy.yml
@@ -19,7 +19,7 @@ provensor:
     PROVENSOR_FAIL_ON: incomplete
     PROVENSOR_VERSION: main
   script:
-    - pip install --quiet "provensor @ git+https://github.com/h4sht0n/modelsentry@${PROVENSOR_VERSION}" pyyaml
+    - pip install --quiet "provensor @ git+https://github.com/h4sht0n/provensor@${PROVENSOR_VERSION}" pyyaml
     - |
       set +e
       args="--no-progress --no-cache --report-dir provensor-reports --formats html,json,pdf,sarif,md --fail-on $PROVENSOR_FAIL_ON"

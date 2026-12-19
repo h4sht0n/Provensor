@@ -34,10 +34,7 @@ class QuarantineError(Exception):
 
 
 def vault_dir() -> str:
-    home = os.path.expanduser("~")
-    new, old = os.path.join(home, ".provensor", "quarantine"), os.path.join(home, ".modelsentry", "quarantine")
-    # Files quarantined under the tool's former name stay reachable until that folder is moved or emptied.
-    return os.environ.get("PROVENSOR_QUARANTINE") or (old if os.path.isdir(old) and not os.path.isdir(new) else new)
+    return os.environ.get("PROVENSOR_QUARANTINE") or os.path.join(os.path.expanduser("~"), ".provensor", "quarantine")
 
 
 def _flip(path: str) -> None:

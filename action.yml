@@ -45,14 +45,14 @@ runs:
       id: scan
       shell: bash
       env:
-        MS_PATHS: ${{ inputs.paths }}
-        MS_POLICY: ${{ inputs.policy }}
-        MS_FAIL_ON: ${{ inputs.fail-on }}
+        PV_PATHS: ${{ inputs.paths }}
+        PV_POLICY: ${{ inputs.policy }}
+        PV_FAIL_ON: ${{ inputs.fail-on }}
       run: |
         out="${RUNNER_TEMP}/provensor-reports"
-        args=(--no-progress --no-cache --report-dir "$out" --formats html,json,pdf,sarif,md --fail-on "$MS_FAIL_ON")
-        if [ -n "$MS_POLICY" ]; then args+=(--policy "$MS_POLICY"); fi
-        read -r -a paths <<< "$MS_PATHS"
+        args=(--no-progress --no-cache --report-dir "$out" --formats html,json,pdf,sarif,md --fail-on "$PV_FAIL_ON")
+        if [ -n "$PV_POLICY" ]; then args+=(--policy "$PV_POLICY"); fi
+        read -r -a paths <<< "$PV_PATHS"
         set +e
         provensor scan "${paths[@]}" "${args[@]}"
         code=$?
