@@ -181,6 +181,10 @@ def render_text(scan, verbose: bool = False, color: bool = False) -> str:
         lines.append(f"{len(passed)} file(s) passed every check (listed in the report; -v prints them here).")
     if scan.ignored:
         lines.append(f"{len(scan.ignored)} file(s) or folder(s) were not model artifacts and were skipped (listed in the report).")
+    reused = sum(1 for r in scan.files if r.info.get("cached result"))
+    if reused:
+        lines.append(f"{reused} file(s) had not changed since an earlier scan with this version and these options; "
+                     "their results were reused (--no-cache scans them again).")
     sup = scan.suppression.get("findings suppressed", 0) if scan.suppression else 0
     if sup:
         lines.append(f"{sup} finding(s) were suppressed by the suppression file (listed in the report).")

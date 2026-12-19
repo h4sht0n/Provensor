@@ -222,6 +222,7 @@ Run any command with `--help` for its options.
 | `--sha256 HEX` | Verify a single file against a published hash. |
 | `--no-deep` | Skip the full-file pass. Faster, but the result is `INCOMPLETE`. |
 | `-j N`, `--jobs N` | Scan N files at once (default: up to 4, depending on CPU cores). |
+| `--no-cache` | Scan every file again, even one unchanged since an earlier scan. |
 | `--no-progress` | Hide the live progress display. When output is not a terminal, one line per finished file is printed instead. |
 | `--suppress FILE` | Apply reviewed exceptions. See [Suppressing reviewed findings](#suppressing-reviewed-findings). |
 | `--report-dir DIR` | Where reports go (default `./modelsentry-reports`). `--no-report` turns them off. |
@@ -542,9 +543,19 @@ Find a file's SHA-256 and the check ID of a finding in any report. The JSON repo
 
 ## Performance
 
-The full-file pass (hash, hidden-executable search and weight-block check) is CPU-bound and uses
-one core per file. Measured in the build environment: about 370 MB/s per file on one core, and
-about 540 MB/s with two files in parallel. Speeds on your hardware will differ.
+The full-file pass (hash, hidden-executable search and weight-block check) reads every byte. The file
+is read and hashed in order, and the search runs on several cores at once: the cores left over once
+each parallel job has one, at most eight per file. In the build environment (4 cores) a 1.5 GB GGUF
+took 11.6 s on one core and 4.0 s on four. Speeds on your hardware will differ.
+
+Results are cached. A file that has not changed since an earlier scan by the same version with the
+same options is not read again: rescanning that 1.5 GB file took 0.3 s, and rescanning a library of
+Ollama models takes seconds. "Not changed" means the same inode, size, modification time and
+status-change time; writing to a file, or putting its old modification time back, changes its
+status-change time, so an altered file is always scanned again. Any change to the scanner's code
+also starts fresh. Reused results say so in the report and in the terminal. `--no-cache` scans every
+file again, `modelsentry cache clear` empties the cache, and `modelsentry cache where` prints its
+folder (`~/.cache/modelsentry/scan-results`; `MODELSENTRY_CACHE_DIR` moves it).
 
 - Use `--jobs` to scan several files at once. The default is up to four; on a machine with many
   cores and fast storage, more can help.
