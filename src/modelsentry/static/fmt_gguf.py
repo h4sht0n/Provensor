@@ -243,6 +243,7 @@ def scan_gguf(rep, f, size, path, opts) -> None:
     # Tensor table
     names: set = set()
     problems = False
+    cut: list = []  # tensors whose data runs past the end of the file
     for t in g.tensors:
         if t.name in names:
             rep.add("gguf.tensors", "medium", "Duplicate tensor name", "", t.name)
@@ -255,12 +256,23 @@ def scan_gguf(rep, f, size, path, opts) -> None:
             t.nbytes = None
             problems = True
         elif t.abs + t.nbytes > size:
-            rep.add("gguf.tensors", "medium", "Tensor data lies outside the file",
-                    f"Needs bytes up to offset {t.abs + t.nbytes:,} in a file of {size:,} bytes. "
-                    "The file is cut off or the table is crafted.", t.name)
+            cut.append(t)
             problems = True
         elif t.rel % g.alignment:
             rep.add("gguf.tensors", "medium", "Tensor offset is not aligned", "", t.name)
+    if cut:
+        # The table places data past the end of the file: the file stops early, as an unfinished or
+        # interrupted download does. One note for the file, not one finding per tensor.
+        need = max(t.abs + t.nbytes for t in cut)
+        part = " The name ends in .incomplete, which download tools give to files they have not finished." \
+            if str(path).endswith(".incomplete") else ""
+        rep.add("gguf.tensors", "info", "File is not complete",
+                f"The tensor table needs {fmt_size(need)} and the file holds {fmt_size(size)} "
+                f"({100 * size / need:.1f}%); {len(cut):,} of {len(g.tensors):,} tensor(s) are cut off or missing. "
+                f"This is what an unfinished or interrupted download looks like; loaders reject the file as it is.{part}")
+        rep.partial("gguf.tensors", f"the file is incomplete: {fmt_size(size)} of {fmt_size(need)} are present. "
+                                    "Finish or repeat the download, then scan again")
+        rep.info["complete"] = f"no: {100 * size / need:.1f}% of the file is present"
     unknown = sorted({t.ttype for t in g.tensors if t.ttype not in BLOCKS})
     if unknown:
         rep.add("gguf.tensors", "low", "Unknown tensor types",

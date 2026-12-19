@@ -94,6 +94,24 @@
   3 inconclusive.
 
 ### Fixed
+- **False positives from a real scan of 166 files (Ollama and Hugging Face folders on a DGX Spark).**
+  - Unfinished downloads (Hugging Face `.incomplete` files) were rated UNSAFE: their headers list
+    tensors that have not arrived, and the tensor data present was reported as "data after the last
+    tensor" plus one finding per missing tensor (33,679 findings, a 39 MB report). A safetensors or
+    GGUF file that stops before the data its header lists is now INCOMPLETE with one note, "File is
+    not complete", giving the share that is present. A complete file with bytes after its tensors is
+    still flagged.
+  - A raw weights file named `.bin` (the Metal build of gpt-oss) was read as a pickle because its
+    first bytes happen to parse as three opcodes. A file with no imports, at most 16 opcodes and
+    over 99% of its bytes after them is now UNSUPPORTED ("not a pickle"), not REVIEW. Anything
+    with an import is still analysed as a pickle.
+  - "Unused weight blocks hold encrypted-looking data" fired on ordinary K-quant models. When a
+    block's scale rounds to zero, llama.cpp's quantiser leaves the previous block's values in place
+    (`if (!d) continue;` in ggml-quants.c), and 4- and 6-bit values are as uniform as ciphertext.
+    Blocks whose values repeat the block before them carry no information and are no longer
+    counted; only blocks that do not repeat are tested, and their remaining free bytes are still
+    searched for programs and text. Findings now name the tensors, their type and the counts.
+- One problem repeated across a file is listed 25 times; the rest are counted in the check's note.
 - A policy's `required_checks` counted the embedded-executable search as "did not run" on pickle,
   PyTorch and Keras files, where it does not apply (those are read opcode by opcode or entry by
   entry instead): three false violations in the demo set. A required check now breaks the policy on
