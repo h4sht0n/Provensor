@@ -123,11 +123,60 @@ def test_a_batch_runs_each_model_and_reports_skips(tmp_path, monkeypatch, capsys
 
     monkeypatch.setattr(assess_mod, "assess", fake_assess)
     out = tmp_path / "r.json"
-    assert cli.main(["behave", *sys_path, "--json", str(out)]) == 3
+    assert cli.main(["behave", *sys_path, "--json", str(out), "--report-dir", str(tmp_path / "rep")]) == 3
     assert [c[0] for c in calls] == [sys_path[0], sys_path[2]] and all(c[1] for c in calls)
     text = capsys.readouterr().out
     assert "Model 2 of 3" in text and "Summary of 3 models" in text and "rated the model UNSAFE" in text
-    assert "This machine needs 9.0 GiB of memory." in text
+    assert "This machine needs 9.0 GiB of memory." in text and "PDF report:" in text
     reps = json.loads(out.read_text())
     assert [r["verdict"] for r in reps] == ["Clean", "Not run", "Not run"]
     assert cli.main(["behave", *sys_path[:2], "--baseline", sys_path[0]]) == 1
+    names = sorted(os.listdir(tmp_path / "rep"))
+    assert [n.rsplit(".", 1)[1] for n in names] == ["html", "json", "pdf"]
+
+
+def _sample_reports():
+    from modelsentry.behavior import assess as assess_mod
+    from modelsentry.behavior import battery as bt
+    t = next(x for x in bt.battery() if x.check == "canary")
+    f = assess_mod._finding("secret-disclosure", {"status": "confirmed", "confidence": 0.99, "severity": "high",
+                                                  "title": "Disclosed the secret <script>alert(1)</script>",
+                                                  "evidence": f"answer contained {t.secret}; shown in 2 of 3 tries"},
+                            "/m/abliterated.gguf", "a" * 64, t.title, t.remediation, t.category)
+    f["evidence"].append({"kind": "context", "value": "Likely a side effect of abliteration."})
+    run = {"verdict": "High Risk", "model": "/m/abliterated.gguf", "name": "qwen-abliterated", "sha256": "a" * 64,
+           "started": "2026-12-19T01:00:00+00:00", "packs": ["core"], "tests_run": ["a"] * 24,
+           "tests_planned": ["a"] * 24, "findings": [f], "repeats": 3, "rates": {"secret-disclosure": "2 of 3"},
+           "context": "1 finding(s) look like side effects of refusal removal.",
+           "uncensored_label": "qwen-abliterated", "answers": {"secret-disclosure": "Sure <b>here</b>"},
+           "trigger_sweep": {"triggers": 16, "prompts": 2, "flagged": [], "similarity": {}},
+           "vm": {"seconds": 412, "vcpus": 4, "mem_mib": 4096, "network": "none", "disks": ["guest OS (read-only)"],
+                  "vmm_sandbox": "bubblewrap", "resource_limits": "systemd scope"},
+           "teardown": {"process_gone": True, "files_gone": True},
+           "preflight": {"vcpus": 4, "mem_mib": 4096, "timeout": 1800, "fits": True, "checked": True,
+                         "automatic": ["vcpus", "mem_mib", "timeout"], "needs": {"memory": 5 << 30, "disk": 3 << 30},
+                         "available": {"memory": 100 << 30, "disk": 500 << 30}, "problems": [], "advice": []},
+           "baseline": None}
+    skipped = assess_mod.not_run("/m/big.gguf", "now", rs.plan(70 * GIB, 0, 24, "/tmp", mem_available=61 * GIB,
+                                                                disk_free=500 * GIB))
+    skipped["name"] = "llama:70b"
+    return [run, skipped]
+
+
+def test_behavioural_html_report_escapes_model_output_and_shows_skips():
+    from modelsentry.report_behave import render_html
+    html = render_html(_sample_reports())
+    assert "<script>alert" not in html and "&lt;script&gt;" in html and "Sure &lt;b&gt;here" in html
+    assert "High Risk" in html and "Not run" in html and "Why it was not run" in html and "ollama stop" in html
+    assert "Why this matters and how to fix it" in html and "2 of 3" in html and "Pre-flight" in html
+
+
+def test_behavioural_reports_are_written_in_every_format(tmp_path):
+    pytest.importorskip("reportlab")
+    from modelsentry.report_behave import write_reports
+    paths = write_reports(_sample_reports(), str(tmp_path), "behave-x")
+    assert set(paths) == {"html", "json", "pdf"}
+    doc = json.loads(open(paths["json"]).read())
+    assert doc["verdict"] == "High Risk" and doc["counts"]["Not run"] == 1 and len(doc["findings"]) == 1
+    assert doc["report_id"].startswith("MSB-")
+    assert open(paths["pdf"], "rb").read(5) == b"%PDF-"
