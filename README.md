@@ -589,7 +589,7 @@ allowed_base_models: ["Qwen/*", "meta-llama/Llama-3.1-8B-Instruct"]
 | --- | --- |
 | `fail_on` | its verdict is at this level or worse (an `ERROR` always breaks it) |
 | `allowed_formats`, `denied_formats` | it is a model or archive file of a format not allowed, or denied |
-| `required_checks` | one of these checks did not run completely on it (see `modelsentry checks`) |
+| `required_checks` | one of these checks did not run completely on it, or is missing because the scan stopped early. A check that does not apply to the file's format never counts. See `modelsentry checks`. |
 | `require_full_scan` | the scan ran with `--no-deep` |
 | `allowed_base_models` | it is a GGUF model whose declared base model (`general.base_model.*`) is not on the list, or that declares none. Wildcards work; case is ignored. |
 

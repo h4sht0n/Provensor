@@ -8,7 +8,7 @@ import pytest
 from modelsentry import Options, scan_paths
 from modelsentry import _fixtures as fx
 from modelsentry.cli import main
-from modelsentry.policy import PolicyError, base_allowed, evaluate, load, validate
+from modelsentry.policy import ALWAYS, PolicyError, base_allowed, evaluate, load, validate
 
 
 def _write(tmp_path, data, name="policy.json"):
@@ -54,7 +54,8 @@ def test_every_rule_reports_the_file_and_the_reason(tmp_path):
     d = tmp_path / "demo"
     assert main(["demo", str(d)]) == 0
     pol = validate({"policy": 1, "fail_on": "review", "allowed_formats": ["gguf", "safetensors", "onnx"],
-                    "denied_formats": ["pickle"], "required_checks": ["gguf.weights"], "require_full_scan": True,
+                    "denied_formats": ["pickle"], "required_checks": ["gguf.weights", "generic.embedded_exec"],
+                    "require_full_scan": True,
                     "allowed_base_models": ["Qwen/*"]})
     res = evaluate(scan_paths([str(d)], Options(deep=False)), pol)
     rules = {(os.path.basename(v["path"]), v["rule"]) for v in res["violations"]}
@@ -64,6 +65,61 @@ def test_every_rule_reports_the_file_and_the_reason(tmp_path):
     assert ("lambda-layer.keras", "policy.format") in rules
     assert ("clean-model.gguf", "policy.base_model") in rules and ("clean-model.gguf", "policy.required_check") in rules
     assert ("tokenizer_config.json", "policy.verdict") in rules and ("clean.safetensors", "policy.format") not in rules
+    # The executable search does not apply to pickles (they are checked opcode by opcode): no violation there.
+    full = evaluate(scan_paths([str(d)], Options()), pol)
+    assert not [v for v in full["violations"] if v["rule"] == "policy.required_check"]
+
+
+def _one_of_each(tmp_path) -> dict:
+    """A clean file of every model format, by the format name the scanner gives it."""
+    import io
+    import pickle
+    import zipfile
+    import numpy as np
+    paths = {"gguf": fx.build_gguf(tmp_path / "m.gguf"), "safetensors": fx.build_safetensors(tmp_path / "m.safetensors"),
+             "torch-zip": fx.build_torch_zip(tmp_path / "m.pt"), "onnx": fx.build_onnx(tmp_path / "m.onnx"),
+             "keras": fx.build_keras(tmp_path / "m.keras")}
+    (tmp_path / "m.pkl").write_bytes(pickle.dumps({"weights": [1.0, 2.0, 3.0], "name": "demo"}))
+    np.save(tmp_path / "m.npy", np.arange(64, dtype=np.float32))
+    np.savez(tmp_path / "m.npz", a=np.arange(8), b=np.ones(4))
+    with zipfile.ZipFile(tmp_path / "m.zip", "w") as zf:
+        zf.writestr("notes/readme.txt", "weights are elsewhere")
+    (tmp_path / "m.h5").write_bytes(b"\x89HDF\r\n\x1a\n" + b"\0" * 256)
+    buf = io.BytesIO()
+    buf.write(b"\x0a\x10" + b"\x0a\x05Const" + b"\x12\x07" + b"Const\0\0")  # a node named Const of op Const
+    (tmp_path / "saved_model.pb").write_bytes(buf.getvalue() + b"\0" * 64)
+    paths.update({"pickle": str(tmp_path / "m.pkl"), "npy": str(tmp_path / "m.npy"), "npz": str(tmp_path / "m.npz"),
+                  "zip": str(tmp_path / "m.zip"), "hdf5": str(tmp_path / "m.h5"), "tf-pb": str(tmp_path / "saved_model.pb")})
+    return paths
+
+
+def test_the_always_map_matches_what_complete_scans_list(tmp_path):
+    """ALWAYS must name exactly checks that a complete scan lists, or a policy would report false violations."""
+    pytest.importorskip("numpy")
+    from modelsentry.policy import MODEL_FORMATS
+    assert set(ALWAYS) == set(MODEL_FORMATS)
+    for fmt, path in _one_of_each(tmp_path).items():
+        for deep in (True, False):
+            rep = scan_paths([path], Options(deep=deep)).files[0]
+            assert rep.format == fmt, (path, rep.format, rep.error)
+            missing = [c for c in ALWAYS[fmt] if c not in rep.checks]
+            assert not missing, (fmt, deep, missing, sorted(rep.checks))
+
+
+def test_a_scan_that_stopped_early_breaks_a_required_check(tmp_path):
+    broken = tmp_path / "broken.gguf"
+    broken.write_bytes(b"GGUF" + b"\x03\0\0\0" + b"\xff" * 40)  # the header cannot be parsed
+    scan = scan_paths([str(broken)], Options())
+    assert scan.files[0].checks["gguf.weights"].status == "not_run"
+    pol = validate({"policy": 1, "fail_on": "unsafe", "required_checks": ["gguf.weights", "gguf.tensors"]})
+    assert sorted(v["detail"].split(" ")[0] for v in evaluate(scan, pol)["violations"]) == ["gguf.tensors", "gguf.weights"]
+    del scan.files[0].checks["gguf.weights"]  # even if a scanner forgets to list it, the policy notices
+    assert any("stopped before it" in v["detail"] for v in evaluate(scan, pol)["violations"])
+    # A check that does not apply to the format never counts: the executable search on a pickle.
+    pkl = tmp_path / "m.pkl"
+    pkl.write_bytes(__import__("pickle").dumps([1, 2, 3]))
+    res = evaluate(scan_paths([str(pkl)], Options()), validate({"policy": 1, "required_checks": ["generic.embedded_exec"]}))
+    assert res["result"] == "pass"
 
 
 def test_base_models_are_matched_from_gguf_metadata(tmp_path):

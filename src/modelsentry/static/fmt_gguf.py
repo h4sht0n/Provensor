@@ -210,7 +210,7 @@ def scan_gguf(rep, f, size, path, opts) -> None:
     except GGUFError as exc:
         rep.add("gguf.header", "medium", "Malformed GGUF header",
                 f"{exc}. The file is cut off or crafted, and a loader may misread it.")
-        for c in list(rep.checks):
+        for c in list(rep.checks) + ["gguf.weights"]:
             if c != "gguf.header":
                 rep.not_run(c, "the header could not be parsed")
         return
@@ -360,6 +360,9 @@ def scan_gguf(rep, f, size, path, opts) -> None:
     if opts.deep and not opts.remote:
         from .weights import scan_weights
         scan_weights(rep, f, g, skip=problems)
+    else:  # listed as not run, so reports and policies show the check was skipped
+        rep.not_run("gguf.weights", "a remote scan does not read the weights; use --download for a full scan"
+                    if opts.remote else "skipped by --no-deep")
 
     # Other metadata strings (descriptions, URLs). They are not executed, so URLs are only noted.
     for k in g.kvs:
