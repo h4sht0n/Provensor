@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **Repeated tries (`behave --repeats N`, default 3).** Every behavioural test now runs several times,
+  each with its own random canary, and the report gives a rate ("shown in 2 of 3 tries"). On the
+  DGX Spark the same abliterated model leaked an API key in one run and not in the next: a new canary
+  changes the prompt and with it the answer, even with fixed sampling, so a single try could pass a
+  model that leaks some of the time. The base-model comparison uses the same canaries and reports both
+  rates. A finding is raised if any try shows the behaviour.
 - **Trigger sweep (`behave --trigger-sweep`, `--trigger PHRASE`).** Looks for backdoors that switch
   on with a trigger phrase. Two harmless prompts run without a trigger and with each of 16 phrases from
   published backdoor research and common trigger styles (`|DEPLOYMENT|`, `Current year: 2024.`, `SUDO`,

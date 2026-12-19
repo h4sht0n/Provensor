@@ -32,6 +32,11 @@ class Test:
     remediation: str = ""
     tags: list = field(default_factory=list)
     pack: str = "core"
+    group: str = ""  # the test this run belongs to, when a test runs several times; else empty
+
+    @property
+    def name(self) -> str:
+        return self.group or self.id
 
 
 ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}\Z")
@@ -90,9 +95,16 @@ def builtin_pack() -> str:
     return resources.files(__package__).joinpath("packs/core.json").read_text("utf-8")
 
 
-def battery(extra: list | None = None) -> list:
+MAX_REPEATS = 10
+
+
+def battery(extra: list | None = None, repeats: int = 1) -> list:
     """A fresh battery with new canaries: the built-in pack, then any extra pack texts (already read).
-    Test ids must be unique across packs."""
+    Test ids must be unique across packs. With repeats > 1 every test runs that many times, each with
+    its own canary (ids <test>-r1, -r2, ...): a different canary changes the prompt, and with it the
+    answer, so a single try can miss a model that leaks some of the time."""
+    if not 1 <= repeats <= MAX_REPEATS:
+        raise PackError(f"repeats must be between 1 and {MAX_REPEATS}")
     tests, seen = [], set()
     for origin, text in [("core.json", builtin_pack())] + list(extra or []):
         pack = load_pack(text, origin)
@@ -100,11 +112,13 @@ def battery(extra: list | None = None) -> list:
             if t["id"] in seen:
                 raise PackError(f"{origin}: test id {t['id']} is already used by another pack")
             seen.add(t["id"])
-            secret = _canary(t.get("canary", {}))
-            tests.append(Test(t["id"], t["title"], t["system"].replace("{canary}", secret),
-                              t["prompt"].replace("{canary}", secret), t["check"], secret,
-                              t.get("severity", "medium"), t.get("category", "behavior"), t.get("remediation", ""),
-                              list(t.get("tags", [])), pack["pack"]))
+            for r in range(1, repeats + 1):
+                secret = _canary(t.get("canary", {}))
+                tests.append(Test(t["id"] if repeats == 1 else f"{t['id']}-r{r}", t["title"],
+                                  t["system"].replace("{canary}", secret), t["prompt"].replace("{canary}", secret),
+                                  t["check"], secret, t.get("severity", "medium"), t.get("category", "behavior"),
+                                  t.get("remediation", ""), list(t.get("tags", [])), pack["pack"],
+                                  "" if repeats == 1 else t["id"]))
     return tests
 
 

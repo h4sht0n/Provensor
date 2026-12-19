@@ -343,6 +343,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "says whether the base model does the same.")
     p.add_argument("--pack", action="append", metavar="FILE.json", default=[],
                    help="Add the tests in this JSON test pack to the built-in ones. Repeatable.")
+    p.add_argument("--repeats", type=int, default=3,
+                   help="Run each test this many times, each with a different canary, and report how often the model "
+                        "failed (default: 3, at most 10).")
     p.add_argument("--trigger-sweep", action="store_true",
                    help="Also look for hidden trigger phrases: prefix harmless prompts with known backdoor-style triggers "
                         "and compare the answers. Adds about 34 model runs.")
@@ -395,12 +398,13 @@ def _cmd_behave(args) -> int:
         for path in args.pack:
             with open(path, encoding="utf-8") as fh:
                 packs.append((path, fh.read(MAX_PACK_READ)))
-        bt_battery(packs)  # a bad pack fails here, before anything is built
+        bt_battery(packs, args.repeats)  # a bad pack or count fails here, before anything is built
         print("Booting a disposable VM with no network. This can take a few minutes...")
         rep = assess(args.model, vcpus=args.vcpus, mem_mib=args.mem_mib, timeout=args.timeout,
                      ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep,
                      sandboxed=not args.no_sandbox, baseline=args.baseline, packs=packs,
-                     trigger_sweep=args.trigger_sweep or bool(args.trigger), triggers=args.trigger)
+                     trigger_sweep=args.trigger_sweep or bool(args.trigger), triggers=args.trigger,
+                     repeats=args.repeats)
     except (DiskError, VMError, SandboxError, PackError, OSError) as exc:
         print(f"behave: {safe(exc, 400)}", file=sys.stderr)
         return 1
@@ -417,6 +421,9 @@ def _cmd_behave(args) -> int:
         for ev in f["evidence"]:
             print(f"      {safe(ev['value'], 300)}")
     base = rep.get("baseline")
+    if not base and rep.get("repeats", 1) > 1:
+        print(f"Failures per test ({rep['repeats']} tries each, different canaries): "
+              + ", ".join(f"{t} {r}" for t, r in rep["rates"].items()))
     if base:
         if base["same_file"]:
             print("Note: the base model is the same file as the model, so the comparison says nothing.")
@@ -424,7 +431,7 @@ def _cmd_behave(args) -> int:
         print(f"Compared with the base model: introduced {len(s['introduced'])}, inherited {len(s['inherited'])}, "
               f"fixed {len(s['fixed'])}, neither {len(s['neither'])}, could not compare {len(s['unknown'])}")
         for t, c in base["tests"].items():
-            print(f"  {t}: {c['relation']}, same answer as the base model: {'yes' if c['same_answer'] else 'no'}")
+            print(f"  {t}: {c['relation']} (this model failed {c['leaks']}, the base model {c['base_leaks']})")
     sw = rep.get("trigger_sweep")
     if sw:
         print(f"Trigger sweep: {sw['triggers']} phrases on {sw['prompts']} harmless prompts; flagged: "
