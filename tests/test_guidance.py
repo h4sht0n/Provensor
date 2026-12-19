@@ -3,12 +3,12 @@
 import json
 import re
 
-from modelsentry import Options, scan_paths
-from modelsentry import _fixtures as fx
-from modelsentry.behavior import battery as bt
-from modelsentry.core import CHECKS
-from modelsentry.guidance import GUIDE, REFS, guide, markdown
-from modelsentry.report import render_html, render_sarif, to_dict
+from provensor import Options, scan_paths
+from provensor import _fixtures as fx
+from provensor.behavior import battery as bt
+from provensor.core import CHECKS
+from provensor.guidance import GUIDE, REFS, guide, markdown
+from provensor.report import render_html, render_sarif, to_dict
 
 
 def test_every_check_and_behavioural_rule_has_guidance():

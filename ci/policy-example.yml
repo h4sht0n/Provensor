@@ -1,4 +1,4 @@
-# modelsentry policy, version 1. Every rule except `policy` is optional.
+# provensor policy, version 1. Every rule except `policy` is optional.
 policy: 1
 name: Production models
 description: Models approved for customer-facing deployments.

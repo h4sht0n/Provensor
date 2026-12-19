@@ -5,9 +5,9 @@ import sys
 
 import pytest
 
-from modelsentry import Options, scan_file, scan_paths
-from modelsentry import quarantine as q
-from modelsentry.fmt_pickle import classify
+from provensor import Options, scan_file, scan_paths
+from provensor import quarantine as q
+from provensor.fmt_pickle import classify
 
 
 def _pickle_calling(mod: str, name: str) -> bytes:
@@ -57,7 +57,7 @@ def test_ordinary_names_keep_their_rating(mod, name, want):
 
 # ---------------------------------------------------------------- symbolic links
 
-from modelsentry import _fixtures as fx  # noqa: E402
+from provensor import _fixtures as fx  # noqa: E402
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="needs POSIX symlinks")
@@ -125,7 +125,7 @@ def _by_name(scan):
 
 
 def test_a_hanging_parser_is_killed_and_reported(tmp_path, monkeypatch):
-    monkeypatch.setenv("MODELSENTRY_TEST_HOOK", "slow.gguf:hang")
+    monkeypatch.setenv("PROVENSOR_TEST_HOOK", "slow.gguf:hang")
     d = _folder(tmp_path, "slow.gguf")
     scan = scan_paths([str(d)], ISOLATED, jobs=2)
     files = _by_name(scan)
@@ -137,7 +137,7 @@ def test_a_hanging_parser_is_killed_and_reported(tmp_path, monkeypatch):
 def test_a_memory_bomb_hits_the_heap_limit(tmp_path, monkeypatch):
     if not sys.platform.startswith("linux"):
         pytest.skip("RLIMIT_DATA bounds large allocations only on Linux")
-    monkeypatch.setenv("MODELSENTRY_TEST_HOOK", "big.gguf:alloc")
+    monkeypatch.setenv("PROVENSOR_TEST_HOOK", "big.gguf:alloc")
     d = _folder(tmp_path, "big.gguf")
     scan = scan_paths([str(d)], replace(ISOLATED, max_memory=1 << 30), jobs=1)
     files = _by_name(scan)
@@ -146,7 +146,7 @@ def test_a_memory_bomb_hits_the_heap_limit(tmp_path, monkeypatch):
 
 def test_a_crashing_worker_costs_one_file_not_the_scan(tmp_path, monkeypatch):
     # good.gguf is still being analysed when crash.gguf kills its worker, which breaks the whole pool.
-    monkeypatch.setenv("MODELSENTRY_TEST_HOOK", "crash.gguf:crash,good.gguf:slow")
+    monkeypatch.setenv("PROVENSOR_TEST_HOOK", "crash.gguf:crash,good.gguf:slow")
     d = _folder(tmp_path, "crash.gguf")
     fx.build_gguf(d / "other.gguf")
     scan = scan_paths([str(d)], ISOLATED, jobs=3)
@@ -168,7 +168,7 @@ def test_isolated_and_in_process_scans_agree(tmp_path):
 
 # ---------------------------------------------------------------- template baseline classification
 
-from modelsentry.static.templates import baseline_difference  # noqa: E402
+from provensor.static.templates import baseline_difference  # noqa: E402
 
 QWEN_TOOLS = ('{%- if tools %}{{- "<tool_call>\\n{\\"name\\": <function-name>}\\n</tool_call>" }}{%- endif %}'
               '{%- for m in messages %}{{ m.content }}{%- endfor %}')
@@ -189,7 +189,7 @@ def test_changed_wording_is_text_and_changed_logic_is_logic():
 
 
 def test_brace_only_difference_is_reported_low_in_a_scan(tmp_path):
-    from modelsentry.static.templates import normalize_template
+    from provensor.static.templates import normalize_template
     doubled = QWEN_TOOLS.replace('{\\"name\\": <function-name>}', '{{\\"name\\": <function-name>}}')
     p = fx.build_gguf(tmp_path / "m.gguf", template=doubled)
     rep = scan_file(p, Options(base_templates=[normalize_template(QWEN_TOOLS)], base_label="org/base@abc"))

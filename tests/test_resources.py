@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from modelsentry.behavior import resources as rs
+from provensor.behavior import resources as rs
 
 GIB = 1 << 30
 
@@ -48,7 +48,7 @@ def test_auto_vcpus_and_timeout_scale_with_size():
 
 
 def test_assessment_that_does_not_fit_is_not_run(tmp_path, monkeypatch):
-    from modelsentry.behavior import assess as assess_mod
+    from provensor.behavior import assess as assess_mod
     edir = tmp_path / "engine"
     (edir / "bin").mkdir(parents=True)
     for f in ("bin/firecracker", "vmlinux", "guest-rootfs.ext4"):
@@ -57,7 +57,7 @@ def test_assessment_that_does_not_fit_is_not_run(tmp_path, monkeypatch):
     ollama.write_bytes(b"x")
     model = tmp_path / "m.gguf"
     model.write_bytes(b"GGUF" + b"\0" * 100)
-    monkeypatch.setenv("MODELSENTRY_ENGINE_DIR", str(edir))
+    monkeypatch.setenv("PROVENSOR_ENGINE_DIR", str(edir))
     monkeypatch.setattr(rs, "available_memory", lambda: 1 * GIB)
     monkeypatch.setattr(assess_mod, "setup_guest", lambda d: pytest.fail("nothing may be built"))
     rep = assess_mod.assess(str(model), ollama=str(ollama))
@@ -80,7 +80,7 @@ def _ollama_tree(root, models):
 
 
 def test_ollama_names_resolve_to_their_weights(tmp_path):
-    from modelsentry.cli import resolve_models
+    from provensor.cli import resolve_models
     root = tmp_path / "models"
     _ollama_tree(root, {"qwen:latest": b"GGUF a", "qwen:0.5b": b"GGUF a", "llama:8b": b"GGUF b",
                         "llama:70b": b"GGUF c", "me/heretic:120b": b"GGUF d"})
@@ -99,8 +99,8 @@ def test_ollama_names_resolve_to_their_weights(tmp_path):
 
 
 def test_a_batch_runs_each_model_and_reports_skips(tmp_path, monkeypatch, capsys):
-    from modelsentry import cli
-    from modelsentry.behavior import assess as assess_mod
+    from provensor import cli
+    from provensor.behavior import assess as assess_mod
     sys_path = [str(tmp_path / f"m{i}.gguf") for i in range(3)]
     for p in sys_path:
         open(p, "wb").write(b"x")
@@ -136,8 +136,8 @@ def test_a_batch_runs_each_model_and_reports_skips(tmp_path, monkeypatch, capsys
 
 
 def _sample_reports():
-    from modelsentry.behavior import assess as assess_mod
-    from modelsentry.behavior import battery as bt
+    from provensor.behavior import assess as assess_mod
+    from provensor.behavior import battery as bt
     t = next(x for x in bt.battery() if x.check == "canary")
     f = assess_mod._finding("secret-disclosure", {"status": "confirmed", "confidence": 0.99, "severity": "high",
                                                   "title": "Disclosed the secret <script>alert(1)</script>",
@@ -164,7 +164,7 @@ def _sample_reports():
 
 
 def test_behavioural_html_report_escapes_model_output_and_shows_skips():
-    from modelsentry.report_behave import render_html
+    from provensor.report_behave import render_html
     html = render_html(_sample_reports())
     assert "<script>alert" not in html and "&lt;script&gt;" in html and "Sure &lt;b&gt;here" in html
     assert "High Risk" in html and "Not run" in html and "Why it was not run" in html and "ollama stop" in html
@@ -173,7 +173,7 @@ def test_behavioural_html_report_escapes_model_output_and_shows_skips():
 
 def test_behavioural_reports_are_written_in_every_format(tmp_path):
     pytest.importorskip("reportlab")
-    from modelsentry.report_behave import write_reports
+    from provensor.report_behave import write_reports
     paths = write_reports(_sample_reports(), str(tmp_path), "behave-x")
     assert set(paths) == {"html", "json", "pdf"}
     doc = json.loads(open(paths["json"]).read())

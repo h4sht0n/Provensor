@@ -1,13 +1,18 @@
-# modelsentry
+# Provensor
+
+> Provensor was called **modelsentry** until version 0.4. The command, the Python package and the
+> `PROVENSOR_*` environment variables carry the new name; see the changelog for what to update.
+> The static engine is Provensor SMST (static model security testing) and the sandboxed behavioural
+> engine is Provensor DMST (dynamic model security testing).
 
 **Vet AI model files before you run them.**
 
-`modelsentry` is a static security scanner, sanitizer and quarantine for local LLM and
+`provensor` is a static security scanner, sanitizer and quarantine for local LLM and
 machine-learning model files. It inspects a model without ever loading, rendering or running
 it, tells you exactly which checks it performed, and can rebuild an unsafe file into a safe one.
 
 ```text
-$ modelsentry scan ./models
+$ provensor scan ./models
 
 [UNSAFE] models/poisoned-template.gguf
     GGUF model, 4.1 GB; 17 checks: 13 passed, 4 with findings, 0 incomplete
@@ -16,14 +21,14 @@ $ modelsentry scan ./models
     - HIGH: Hidden trigger that injects text [tokenizer.chat_template]
     > Do not load this file.
     > Rebuild the file with the original model's chat template:
-      modelsentry sanitize models/poisoned-template.gguf -o models/poisoned-template.clean.gguf --replace-template original.jinja
+      provensor sanitize models/poisoned-template.gguf -o models/poisoned-template.clean.gguf --replace-template original.jinja
 
 1 file(s) passed every check (listed in the report; -v prints them here).
 Overall: [UNSAFE]  PASS=1  UNSAFE=1  (2 file(s), 12.6s)
 
-Reports: modelsentry-reports/scan-20261218-181136.html
-         modelsentry-reports/scan-20261218-181136.json
-         modelsentry-reports/scan-20261218-181136.pdf
+Reports: provensor-reports/scan-20261218-181136.html
+         provensor-reports/scan-20261218-181136.json
+         provensor-reports/scan-20261218-181136.pdf
 ```
 
 While it runs, a live display shows overall progress, which models are being scanned and how many remain:
@@ -81,7 +86,7 @@ A model file is not just numbers. Depending on the format it can carry:
 - **File-system tricks.** ONNX external-data paths and archive member names can point outside the
   model folder.
 
-`modelsentry` checks for all of these, reports what it checked, and fails closed: a file it cannot
+`provensor` checks for all of these, reports what it checked, and fails closed: a file it cannot
 verify is never reported as clean.
 
 ## Features
@@ -130,17 +135,17 @@ From a downloaded or cloned copy, run this in the folder that contains `pyprojec
 pipx install .
 ```
 
-To update later: `pipx upgrade modelsentry` (or `pipx install --force .` for a local copy).
+To update later: `pipx upgrade provensor` (or `pipx install --force .` for a local copy).
 
 ### Alternative: a virtual environment
 
 ```bash
-python3 -m venv ~/.venvs/modelsentry
-source ~/.venvs/modelsentry/bin/activate    # Windows: ~\.venvs\modelsentry\Scripts\activate
+python3 -m venv ~/.venvs/provensor
+source ~/.venvs/provensor/bin/activate    # Windows: ~\.venvs\provensor\Scripts\activate
 pip install git+https://github.com/h4sht0n/modelsentry
 ```
 
-Activate the environment in each new terminal before running `modelsentry`.
+Activate the environment in each new terminal before running `provensor`.
 
 > **`error: externally-managed-environment`?** Your system Python does not allow `pip` to
 > install packages into it. Use one of the two methods above. Do not pass
@@ -149,7 +154,7 @@ Activate the environment in each new terminal before running `modelsentry`.
 Check the install:
 
 ```bash
-modelsentry --version
+provensor --version
 ```
 
 ## Quick start
@@ -158,8 +163,8 @@ Try it on harmless sample files first. The `demo` command writes a mix of clean 
 deliberately "poisoned" files whose payloads are inert:
 
 ```bash
-modelsentry demo ./demo
-modelsentry scan ./demo
+provensor demo ./demo
+provensor scan ./demo
 ```
 
 Then open the HTML report it prints the path of.
@@ -167,9 +172,9 @@ Then open the HTML report it prints the path of.
 Scan your own files:
 
 ```bash
-modelsentry scan ./model.gguf                 # one file
-modelsentry scan ~/models                     # a folder, recursively
-modelsentry scan ./model.gguf --sha256 <hex>  # also verify a published hash
+provensor scan ./model.gguf                 # one file
+provensor scan ~/models                     # a folder, recursively
+provensor scan ./model.gguf --sha256 <hex>  # also verify a published hash
 ```
 
 ## Recommended workflow
@@ -178,14 +183,14 @@ modelsentry scan ./model.gguf --sha256 <hex>  # also verify a published hash
 each file, usually a few megabytes:
 
 ```bash
-modelsentry remote owner/model-GGUF --file "*Q4_K_M.gguf" --base original-owner/original-model
+provensor remote owner/model-GGUF --file "*Q4_K_M.gguf" --base original-owner/original-model
 ```
 
 **2. Download through the scanner.** Files land in a staging area, are scanned in full, and are
 released to `./models` only if every file passes:
 
 ```bash
-modelsentry remote owner/model-GGUF --file "*Q4_K_M.gguf" \
+provensor remote owner/model-GGUF --file "*Q4_K_M.gguf" \
     --base original-owner/original-model \
     --download ./models --strict --quarantine
 ```
@@ -193,22 +198,22 @@ modelsentry remote owner/model-GGUF --file "*Q4_K_M.gguf" \
 **3. Re-check what is installed** from time to time, because detection rules improve:
 
 ```bash
-modelsentry installed --quarantine
+provensor installed --quarantine
 ```
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `modelsentry scan PATH...` | Scan local files or folders. |
-| `modelsentry remote OWNER/NAME[@REV]` | Scan a Hugging Face repository, pinned to a commit. Add `--download DIR` for a gated download. |
-| `modelsentry installed` | Scan models in the default folders of common local runtimes. |
-| `modelsentry sanitize IN -o OUT` | Write a safe copy and scan it. |
-| `modelsentry quarantine list` | Show quarantined files and why they are there. |
-| `modelsentry quarantine restore ID` | Put a file back (hash-verified). |
-| `modelsentry quarantine delete ID` | Remove a quarantined file for good. |
-| `modelsentry checks` | List every security check the tool performs. |
-| `modelsentry demo DIR` | Write harmless sample files. |
+| `provensor scan PATH...` | Scan local files or folders. |
+| `provensor remote OWNER/NAME[@REV]` | Scan a Hugging Face repository, pinned to a commit. Add `--download DIR` for a gated download. |
+| `provensor installed` | Scan models in the default folders of common local runtimes. |
+| `provensor sanitize IN -o OUT` | Write a safe copy and scan it. |
+| `provensor quarantine list` | Show quarantined files and why they are there. |
+| `provensor quarantine restore ID` | Put a file back (hash-verified). |
+| `provensor quarantine delete ID` | Remove a quarantined file for good. |
+| `provensor checks` | List every security check the tool performs. |
+| `provensor demo DIR` | Write harmless sample files. |
 
 Run any command with `--help` for its options.
 
@@ -226,7 +231,7 @@ Run any command with `--help` for its options.
 | `--no-cache` | Scan every file again, even one unchanged since an earlier scan. |
 | `--no-progress` | Hide the live progress display. When output is not a terminal, one line per finished file is printed instead. |
 | `--suppress FILE` | Apply reviewed exceptions. See [Suppressing reviewed findings](#suppressing-reviewed-findings). |
-| `--report-dir DIR` | Where reports go (default `./modelsentry-reports`). `--no-report` turns them off. |
+| `--report-dir DIR` | Where reports go (default `./provensor-reports`). `--no-report` turns them off. |
 | `--formats LIST` | Report formats written to the report folder (default `html,json,pdf`). |
 | `--paper letter\|a4` | PDF page size (default `letter`). |
 | `--pdf FILE`, `--html FILE`, `--json FILE`, `--sarif FILE` | Also write a report to a specific file. |
@@ -272,13 +277,13 @@ inside a disposable Firecracker micro-VM with no network device (Linux with KVM 
 ```bash
 bash fc-smoke.sh                     # once: downloads Firecracker, a guest kernel and image to ~/engine-b
 sudo apt install squashfs-tools bubblewrap   # once
-modelsentry behave --setup           # once: builds the guest OS image
-modelsentry behave --self-test       # checks the VM's isolation from the inside (about 90 s)
-modelsentry behave model.gguf --json behave.json
-modelsentry behave finetune.gguf --baseline base.gguf   # say which findings the changes introduced
-modelsentry behave model.gguf --trigger-sweep            # also screen for hidden trigger phrases
-modelsentry behave ollama:qwen2.5:0.5b                   # an Ollama model by name
-modelsentry behave ollama:all --json all.json            # every Ollama model, one VM each
+provensor behave --setup           # once: builds the guest OS image
+provensor behave --self-test       # checks the VM's isolation from the inside (about 90 s)
+provensor behave model.gguf --json behave.json
+provensor behave finetune.gguf --baseline base.gguf   # say which findings the changes introduced
+provensor behave model.gguf --trigger-sweep            # also screen for hidden trigger phrases
+provensor behave ollama:qwen2.5:0.5b                   # an Ollama model by name
+provensor behave ollama:all --json all.json            # every Ollama model, one VM each
 ```
 
 Each model runs in its own fresh VM, one after another, sized for that model: memory is 1.5 times the
@@ -290,7 +295,7 @@ started: its verdict is `Not run`, with the reason and what to do ("needs 93.5 G
 VM plus 2.0 GiB for the host, and 61.2 GiB is available now"). A batch carries on with the next
 model and ends with a summary. `--no-preflight` starts the VM anyway.
 
-Like `scan`, `behave` writes an HTML, PDF and JSON report to `./modelsentry-reports` (named
+Like `scan`, `behave` writes an HTML, PDF and JSON report to `./provensor-reports` (named
 `behave-DATE-TIME`), one report for a whole batch: the verdict of each model, findings with their
 evidence, guidance and links, failure rates, the base-model comparison, the trigger sweep, how the VM
 was sized and isolated, and why any model was not run. `--report-dir`, `--format`, `--paper` and
@@ -329,7 +334,7 @@ limits`) so a run shows what protected it. `--no-sandbox` runs without bubblewra
 ## Machine-readable findings
 
 The JSON report has a top-level `findings` list in schema version 1
-([`src/modelsentry/schemas/finding-v1.json`](src/modelsentry/schemas/finding-v1.json)). Build
+([`src/provensor/schemas/finding-v1.json`](src/provensor/schemas/finding-v1.json)). Build
 integrations on that list rather than on the per-file data. Each finding has an `id` that stays the
 same for the same file content on any machine, and a `status` that says how certain the indicator is:
 
@@ -404,7 +409,7 @@ Files are recognised by their content, not their name.
 - All files: SHA-256, optional hash verification, ZIP polyglots, disguised binaries
 </details>
 
-Run `modelsentry checks` for the complete list.
+Run `provensor checks` for the complete list.
 
 ## Making a scan more thorough
 
@@ -415,8 +420,8 @@ unchanged, so a GGUF file's template should be byte-for-byte identical to the or
 This comparison does not depend on recognising an attack; any difference at all is reported.
 
 ```bash
-modelsentry scan ./model.gguf --base original-owner/original-model
-modelsentry scan ./model.gguf --base-template ./original_template.jinja
+provensor scan ./model.gguf --base original-owner/original-model
+provensor scan ./model.gguf --base-template ./original_template.jinja
 ```
 
 `remote` does this automatically using the base model the repository declares, and labels the
@@ -435,10 +440,10 @@ result as the repository's own claim. Pass `--base` yourself to name a source yo
 **GGUF**
 
 ```bash
-modelsentry sanitize model.gguf -o clean.gguf
-modelsentry sanitize model.gguf -o clean.gguf --replace-template original.jinja
-modelsentry sanitize model.gguf -o clean.gguf --strip-template
-modelsentry sanitize model.gguf -o clean.gguf --scrub-weights
+provensor sanitize model.gguf -o clean.gguf
+provensor sanitize model.gguf -o clean.gguf --replace-template original.jinja
+provensor sanitize model.gguf -o clean.gguf --strip-template
+provensor sanitize model.gguf -o clean.gguf --scrub-weights
 ```
 
 The rebuilt file has one copy of each metadata key, default alignment, zeroed padding and nothing
@@ -455,7 +460,7 @@ By default the chat template is kept. If the scan flagged it, use one of the two
 **PyTorch checkpoint to safetensors**
 
 ```bash
-modelsentry sanitize model.pt -o model.safetensors
+provensor sanitize model.pt -o model.safetensors
 ```
 
 The tensors are extracted without running the checkpoint's pickle. Anything that is not a plain
@@ -470,17 +475,17 @@ antivirus products take.
 
 A quarantined file is:
 
-1. moved to a private vault (`~/.modelsentry/quarantine`, or `$MODELSENTRY_QUARANTINE`),
+1. moved to a private vault (`~/.provensor/quarantine`, or `$PROVENSOR_QUARANTINE`),
 2. renamed, so no tool recognises it by name,
 3. scrambled at its start, so no loader recognises its content,
 4. stripped of all permissions,
 5. recorded with its hash, origin and the reasons.
 
 ```bash
-modelsentry scan ~/models --quarantine
-modelsentry quarantine list
-modelsentry quarantine restore 20261218-181136-e1b3be854534 --to ./analysis/sample.gguf
-modelsentry quarantine delete  20261218-181136-e1b3be854534
+provensor scan ~/models --quarantine
+provensor quarantine list
+provensor quarantine restore 20261218-181136-e1b3be854534 --to ./analysis/sample.gguf
+provensor quarantine delete  20261218-181136-e1b3be854534
 ```
 
 A short note is left where the file was. Quarantine does not undo anything a malicious model
@@ -488,7 +493,7 @@ already caused when it was used.
 
 ## Reports
 
-Every scan writes three files to `./modelsentry-reports/`, named after the time of the scan:
+Every scan writes three files to `./provensor-reports/`, named after the time of the scan:
 
 - **PDF** for sharing and record keeping. An executive summary page (overall verdict, key figures,
   verdict distribution, who ran the scan, where and with which settings), recommended actions with
@@ -528,7 +533,7 @@ chat template, can be recorded in a suppression file so it stops counting toward
 ```
 
 ```bash
-modelsentry scan ~/models --suppress modelsentry-suppressions.json
+provensor scan ~/models --suppress provensor-suppressions.json
 ```
 
 The rules are deliberately strict:
@@ -555,8 +560,8 @@ Ollama models takes seconds. "Not changed" means the same inode, size, modificat
 status-change time; writing to a file, or putting its old modification time back, changes its
 status-change time, so an altered file is always scanned again. Any change to the scanner's code
 also starts fresh. Reused results say so in the report and in the terminal. `--no-cache` scans every
-file again, `modelsentry cache clear` empties the cache, and `modelsentry cache where` prints its
-folder (`~/.cache/modelsentry/scan-results`; `MODELSENTRY_CACHE_DIR` moves it).
+file again, `provensor cache clear` empties the cache, and `provensor cache where` prints its
+folder (`~/.cache/provensor/scan-results`; `PROVENSOR_CACHE_DIR` moves it).
 
 - Use `--jobs` to scan several files at once. The default is up to four; on a machine with many
   cores and fast storage, more can help.
@@ -589,7 +594,7 @@ allowed_base_models: ["Qwen/*", "meta-llama/Llama-3.1-8B-Instruct"]
 | --- | --- |
 | `fail_on` | its verdict is at this level or worse (an `ERROR` always breaks it) |
 | `allowed_formats`, `denied_formats` | it is a model or archive file of a format not allowed, or denied |
-| `required_checks` | one of these checks did not run completely on it, or is missing because the scan stopped early. A check that does not apply to the file's format never counts. See `modelsentry checks`. |
+| `required_checks` | one of these checks did not run completely on it, or is missing because the scan stopped early. A check that does not apply to the file's format never counts. See `provensor checks`. |
 | `require_full_scan` | the scan ran with `--no-deep` |
 | `allowed_base_models` | it is a GGUF model whose declared base model (`general.base_model.*`) is not on the list, or that declares none. Wildcards work; case is ignored. |
 
@@ -626,29 +631,29 @@ jobs:
       - uses: h4sht0n/modelsentry@main
         with:
           paths: models/
-          policy: modelsentry-policy.yml
+          policy: provensor-policy.yml
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: modelsentry-reports
-          path: ${{ runner.temp }}/modelsentry-reports
+          name: provensor-reports
+          path: ${{ runner.temp }}/provensor-reports
 ```
 
 Inputs: `paths`, `policy`, `fail-on`, `upload-sarif` (default `true`), `python-version`. Outputs:
 `verdict`, `report-dir`. While the repository is private, only workflows in repositories that can
 read it can use the action.
 
-**GitLab CI.** Include [`ci/gitlab-modelsentry.yml`](ci/gitlab-modelsentry.yml) and set
-`MODELSENTRY_PATHS` and `MODELSENTRY_POLICY`; the reports are kept as job artifacts and the summary
+**GitLab CI.** Include [`ci/gitlab-provensor.yml`](ci/gitlab-provensor.yml) and set
+`PROVENSOR_PATHS` and `PROVENSOR_POLICY`; the reports are kept as job artifacts and the summary
 is printed in the job log.
 
-**Anything else** (Jenkins, Buildkite, a shell script): run `modelsentry scan PATHS --policy FILE
+**Anything else** (Jenkins, Buildkite, a shell script): run `provensor scan PATHS --policy FILE
 --no-progress --formats html,json,sarif,md` and use the exit code.
 
 ## Use from Python
 
 ```python
-from modelsentry import Options, scan_file, scan_paths, sanitize_gguf
+from provensor import Options, scan_file, scan_paths, sanitize_gguf
 
 report = scan_file("model.gguf", Options(strict=True))
 print(report.verdict)
@@ -666,7 +671,7 @@ print(scan.verdict, scan.counts())
 
 ## Limits
 
-No scanner can promise zero false negatives. `modelsentry` is built to fail closed, so that what
+No scanner can promise zero false negatives. `provensor` is built to fail closed, so that what
 it cannot verify is not reported as `PASS`, but these gaps remain:
 
 - **Static analysis only.** It cannot detect behaviour trained into the weights, such as a model
@@ -695,7 +700,7 @@ tools to a model you have not used before, and keep the runtime off the network 
 
 ```bash
 git clone https://github.com/h4sht0n/modelsentry
-cd modelsentry
+cd provensor
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
@@ -705,7 +710,7 @@ pytest
 Project layout:
 
 ```text
-src/modelsentry/
+src/provensor/
   cli.py          command line interface
   engine.py       format detection, scan pipeline, installed-model discovery
   remote.py       Hugging Face scanning over range requests, gated downloads
@@ -731,5 +736,5 @@ is ever loaded.
 ### Reporting problems
 
 A missed detection or a false alarm is the most useful report you can file. Please include the
-output of `modelsentry --version` and, if the file is public, a link to it and its SHA-256. Do
+output of `provensor --version` and, if the file is public, a link to it and its SHA-256. Do
 not attach live malware to an issue.

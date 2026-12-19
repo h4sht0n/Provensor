@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "modelsentry"
+name = "provensor"
 version = "0.4.0.dev0"
 description = "Static security scanner and sanitizer for local AI model files (GGUF, pickle/PyTorch, safetensors, ONNX, Keras)."
 readme = "README.md"
@@ -15,13 +15,14 @@ dependencies = ["jinja2>=3.1.6", "numpy>=1.24", "reportlab>=4.0"]
 dev = ["pytest", "jsonschema>=4.18"]
 
 [project.scripts]
-modelsentry = "modelsentry.cli:main"
+provensor = "provensor.cli:main"
+modelsentry = "provensor.cli:old_name"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-modelsentry = ["schemas/*.json", "behavior/agent.sh", "behavior/packs/*.json"]
+provensor = ["schemas/*.json", "behavior/agent.sh", "behavior/packs/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Changed
+- **The tool is now called Provensor** (formerly modelsentry). What changes for you:
+  - The command is `provensor`. `modelsentry` still works in this release and prints a reminder.
+  - The Python package is `provensor` (`import provensor`, `python -m provensor`). After pulling,
+    run `pip install -e .` again in your environment.
+  - Environment variables start with `PROVENSOR_` (`PROVENSOR_CACHE_DIR`, `PROVENSOR_QUARANTINE`,
+    `PROVENSOR_ENGINE_DIR`, `PROVENSOR_HUB`, and in CI `PROVENSOR_POLICY`, `PROVENSOR_PATHS`,
+    `PROVENSOR_FAIL_ON`, `PROVENSOR_VERSION`). The old `MODELSENTRY_` names are no longer read.
+  - Reports go to `provensor-reports/` by default. The result cache moves to `~/.cache/provensor`,
+    so the first scan after the update is a full one. Quarantined files in `~/.modelsentry` stay
+    reachable; new installs use `~/.provensor`.
+  - The GitLab template is `ci/gitlab-provensor.yml`. SARIF properties are `provensorFindingId` and
+    `provensorPolicy`.
+  - Unchanged: report and finding ids (`MS-…`, `MSB-…`), so suppressions keep working; the engine
+    folder `~/engine-b`; the repository address `github.com/h4sht0n/modelsentry`.
+
 ### Added
 - **Policies (`--policy FILE`).** An organisation's rules in a versioned YAML or JSON file: the
   verdict that fails, allowed and denied model formats, checks that must run completely, whether the
@@ -12,7 +28,7 @@
   `remote --download` releases files only when the policy is met.
 - **CI integrations.** The repository is a GitHub Action (`uses: h4sht0n/modelsentry@main`): it
   scans, writes a summary to the job page, uploads SARIF to code scanning and fails the job by policy.
-  `ci/gitlab-modelsentry.yml` is a GitLab CI template; `ci/policy-example.yml` an example policy.
+  `ci/gitlab-provensor.yml` is a GitLab CI template; `ci/policy-example.yml` an example policy.
 - **Markdown summary** (`--markdown FILE`, or `md` in `--formats`; `sarif` works there too) for
   pull-request comments and job summaries. Names from scanned files are shown as inert code.
 - **Faster scans of large files.** The full-file pass now searches for embedded executables on
@@ -24,8 +40,8 @@
   file: 0.3 s). Unchanged means the same inode, size, modification and status-change time; the key
   also holds a hash of the scanner's source, so updates start fresh. Files changed in the last two
   seconds and results that ended in an error are not cached. New: `--no-cache`,
-  `modelsentry cache clear`, `modelsentry cache where`. `behave` uses it for its static pre-scan.
-- **Behavioural reports.** `behave` now writes HTML, PDF and JSON reports to `./modelsentry-reports`
+  `provensor cache clear`, `provensor cache where`. `behave` uses it for its static pre-scan.
+- **Behavioural reports.** `behave` now writes HTML, PDF and JSON reports to `./provensor-reports`
   by default, as `scan` does, instead of printing to the terminal and writing JSON only with `--json`.
   A batch gets one report with a summary table and a section per model: verdict, context, findings
   with evidence and guidance, failure rates, the base-model comparison, the trigger sweep, VM sizing,
@@ -76,7 +92,7 @@
   heuristic). With `--baseline` each one says whether the base model reacts the same way. A sweep only
   finds triggers it tries; it is a screen, not a proof of absence.
 - **Test packs.** The behavioural battery now lives in a JSON test pack
-  (`modelsentry/behavior/packs/core.json`), and `behave --pack FILE.json` adds your own tests. Packs
+  (`provensor/behavior/packs/core.json`), and `behave --pack FILE.json` adds your own tests. Packs
   are validated strictly before anything runs: safe ids, a known check, a `{canary}` placeholder that
   makes the test detectable. JSON rather than YAML, so no YAML loader (an attack surface of its own)
   and no new dependency.
@@ -118,6 +134,10 @@
     them either way. Blocks that repeat the block before them are also not measured. Findings name
     the tensors, their type and the counts. (An earlier note here said the quantiser leaves the
     previous block's values in place. That was a misreading of the source.)
+  - Zero-scale blocks whose scale indices are all zero are a second form of quantiser output
+    (near-zero weights quantised with an importance matrix). They are counted with the marked
+    blocks, and the report states how many unused blocks carry the mark, how many have blank
+    scale indices, how many repeat and how many match none of these.
 - One problem repeated across a file is listed 25 times; the rest are counted in the check's note.
 - A policy's `required_checks` counted the embedded-executable search as "did not run" on pickle,
   PyTorch and Keras files, where it does not apply (those are read opcode by opcode or entry by
@@ -171,7 +191,7 @@
 - **Behavioural testing: the host-side processes are sandboxed.** Firecracker now runs under
   bubblewrap in its own user, mount, PID, network, IPC and UTS namespaces. It sees only its binary,
   the kernel, the three disk images and `/dev/kvm`, not the home folder or anything else on the host,
-  and it dies with modelsentry. Where a systemd user session exists, it also runs in a transient scope
+  and it dies with provensor. Where a systemd user session exists, it also runs in a transient scope
   with memory, CPU and process caps. The guest console is capped at 8 MB. Results are read back from
   the guest-written scratch disk by debugfs, also under bubblewrap, asking only for the expected file
   names and with a 64 MB cap on each file. Needs `bubblewrap` (Ubuntu: `sudo apt install bubblewrap`);
@@ -189,7 +209,7 @@
   changed, the finding says so and stays medium. Any change to the logic is reported as before.
 
 ### Added
-- **Behavioural testing, experimental (`modelsentry behave MODEL.gguf`).** Engine B runs a GGUF model
+- **Behavioural testing, experimental (`provensor behave MODEL.gguf`).** Engine B runs a GGUF model
   under Ollama inside a disposable Firecracker micro-VM on Linux with KVM. The VM has no network
   device and no channel to the host while it runs; the guest OS and the model are on read-only disks,
   and results come back on a scratch disk that is read after the VM has powered off. Everything is
@@ -201,12 +221,12 @@
   stable, engine-neutral shape: a finding ID that is the same for the same content on any machine,
   engine, rule, category, severity, status (`confirmed`, `suspected`, `heuristic`, `informational`),
   confidence, evidence, the artifact and its SHA-256, remediation and what produced it. The JSON
-  Schema ships as `modelsentry/schemas/finding-v1.json`. The per-file `findings` stay as they were.
-- **Engine boundary.** The static analysers moved into `modelsentry.static` (Engine A), and an empty
-  `modelsentry.behavior` package (Engine B) was added. Tests check the source on every run: the static
+  Schema ships as `provensor/schemas/finding-v1.json`. The per-file `findings` stay as they were.
+- **Engine boundary.** The static analysers moved into `provensor.static` (Engine A), and an empty
+  `provensor.behavior` package (Engine B) was added. Tests check the source on every run: the static
   engine imports no model runtime, deserialiser, `subprocess` or `ctypes`, calls no `pickle.load`,
   `yaml.load`, `numpy.load`, `eval` or `exec`, and neither engine imports the other. The old module
-  paths (`modelsentry.engine`, `modelsentry.fmt_pickle`, ...) still work as aliases. `sanitize` stays
+  paths (`provensor.engine`, `provensor.fmt_pickle`, ...) still work as aliases. `sanitize` stays
   outside the static engine because converting a PyTorch checkpoint uses a restricted unpickler.
 - SARIF results carry the finding ID as a partial fingerprint, plus status, confidence and category,
   so code-scanning dashboards track a finding across runs.
@@ -252,7 +272,7 @@
 - New dependency: `reportlab` (PDF reports).
 
 ### Fixed
-- `python -m modelsentry` no longer re-runs itself in worker processes.
+- `python -m provensor` no longer re-runs itself in worker processes.
 - Folders named `.cache` (where Hugging Face keeps models) are no longer skipped when scanning a
   directory. `.git` and `__pycache__` are still skipped, and are now listed in the report.
 - Empty files are listed as skipped instead of `UNSUPPORTED`.

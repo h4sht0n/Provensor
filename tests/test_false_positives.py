@@ -7,9 +7,9 @@ import struct
 
 import pytest
 
-from modelsentry import Options, scan_file
-from modelsentry import _fixtures as fx
-from modelsentry.core import MAX_SAME_FINDING
+from provensor import Options, scan_file
+from provensor import _fixtures as fx
+from provensor.core import MAX_SAME_FINDING
 
 np = pytest.importorskip("numpy")
 O = Options()
@@ -148,7 +148,7 @@ def test_zero_scale_blocks_with_the_quantisers_mark_are_not_flagged(tmp_path):
 
 
 def test_the_quantisers_mark_is_read_for_every_k_type():
-    from modelsentry.static.weights import LAYOUTS, quantiser_mark
+    from provensor.static.weights import LAYOUTS, quantiser_mark
 
     rng = np.random.default_rng(11)
     chance = {}
@@ -170,3 +170,17 @@ def test_the_quantisers_mark_is_read_for_every_k_type():
     q3[:, 104] &= 0xFC  # scale 0 becomes index 0
     assert quantiser_mark(q3, 11).all()
     assert quantiser_mark(q6, 8) is None
+
+
+def test_zero_scale_blocks_with_blank_scale_indices_are_counted_and_not_flagged(tmp_path):
+    # Seen on the same machine: 434,056 zero-scale blocks in each of two expert tensors, none with the mark.
+    n = 2048
+    dead = [i for i in range(1, n) if i % 2]
+    arr = _q4k(n, dead, "random")
+    arr[dead, 4:16] = 0
+    rep = scan_file(fx.build_gguf(tmp_path / "b.gguf", tensors=[("blk.0.ffn_gate_exps.weight", (n * 256,), 12, arr.tobytes())]), O)
+    assert rep.verdict == "PASS", titles(rep)
+    assert rep.info["unused weight blocks with blank scale indices"] == len(dead)
+    assert rep.info["unused weight blocks that the quantiser does not explain"] == 0
+    rep = scan_file(fx.build_gguf(tmp_path / "x.gguf", tensors=[("blk.0.w", (n * 256,), 12, _q4k(n, dead, "random").tobytes())]), O)
+    assert rep.verdict == "REVIEW" and rep.info["unused weight blocks that the quantiser does not explain"] == len(dead)

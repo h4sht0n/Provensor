@@ -3,13 +3,13 @@ import io, json, os, shutil, subprocess
 
 import pytest
 
-from modelsentry import Options, scan_file, scan_paths
-from modelsentry import _fixtures as fx
-from modelsentry import progress
-from modelsentry.cli import main
-from modelsentry.engine import hf_cache_targets
-from modelsentry.report import to_dict
-from modelsentry.suppress import SuppressError, apply, load
+from provensor import Options, scan_file, scan_paths
+from provensor import _fixtures as fx
+from provensor import progress
+from provensor.cli import main
+from provensor.engine import hf_cache_targets
+from provensor.report import to_dict
+from provensor.suppress import SuppressError, apply, load
 
 O = Options()
 
@@ -42,19 +42,19 @@ def test_parallel_matches_sequential(tmp_path):
     assert {p for p, _ in par.ignored} == {p for p, _ in seq.ignored}
     assert any("empty file" in why for _, why in par.ignored)
     assert par.environment["parallel jobs"] == 3 and "host" not in par.environment and "user" not in par.environment
-    assert par.environment["modelsentry"].startswith("0.4.0")
+    assert par.environment["provensor"].startswith("0.4.0")
 
 
 def test_reports_name_the_code_and_identify_people_only_on_request(tmp_path):
     from dataclasses import replace
-    from modelsentry import core
-    from modelsentry.report import render_html
+    from provensor import core
+    from provensor.report import render_html
     d = models(tmp_path)
     scan = scan_paths([str(d)], replace(O, identify=True), jobs=1)
     assert scan.environment["host"] and scan.environment["user"]
     plain = scan_paths([str(d)], O, jobs=1)
     html = render_html(plain)
-    assert core.VERSION in html and plain.environment["modelsentry"] == core.VERSION
+    assert core.VERSION in html and plain.environment["provensor"] == core.VERSION
     if os.path.isdir(os.path.join(os.path.dirname(__file__), "..", ".git")):
         assert core.COMMIT and core.VERSION.endswith("+g" + core.COMMIT)
 
@@ -62,7 +62,7 @@ def test_reports_name_the_code_and_identify_people_only_on_request(tmp_path):
 def test_cli_parallel_run_through_python_m(tmp_path):
     d = models(tmp_path, 2)
     env = dict(os.environ, PYTHONPATH=os.path.join(os.path.dirname(__file__), "..", "src"))
-    p = subprocess.run(["python3", "-m", "modelsentry", "scan", str(d), "-j", "2", "--no-report", "--no-progress"],
+    p = subprocess.run(["python3", "-m", "provensor", "scan", str(d), "-j", "2", "--no-report", "--no-progress"],
                        capture_output=True, text=True, env=env, timeout=120)
     assert p.returncode == 2, p.stderr
     assert "UNSAFE" in p.stdout and p.stdout.count("Overall:") == 1  # workers did not re-run the command
@@ -129,7 +129,7 @@ def test_display_lines_and_log_mode(tmp_path):
 
 def test_pdf_report_is_built_and_hostile_text_is_inert(tmp_path):
     pytest.importorskip("reportlab")
-    from modelsentry.report_pdf import render_pdf
+    from provensor.report_pdf import render_pdf
     d = tmp_path / "m"
     d.mkdir()
     hostile = '<img src="/etc/passwd"/><font name="x">&amp; \u202e \u4e2d\u6587 \U0001F600'
@@ -223,7 +223,7 @@ def test_hf_cache_labels(tmp_path):
     targets = hf_cache_targets(str(root))
     labels = [t["label"] for t in targets]
     assert labels[0] == "Hugging Face org/name: model.safetensors"
-    from modelsentry.engine import _run
+    from provensor.engine import _run
     scan = _run(targets, O, [])
     got = sorted(r.label for r in scan.files)
     assert got == ["Hugging Face cache, file outside any snapshot: models--org--name/blobs/orphan",

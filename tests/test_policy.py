@@ -5,10 +5,10 @@ import os
 
 import pytest
 
-from modelsentry import Options, scan_paths
-from modelsentry import _fixtures as fx
-from modelsentry.cli import main
-from modelsentry.policy import ALWAYS, PolicyError, base_allowed, evaluate, load, validate
+from provensor import Options, scan_paths
+from provensor import _fixtures as fx
+from provensor.cli import main
+from provensor.policy import ALWAYS, PolicyError, base_allowed, evaluate, load, validate
 
 
 def _write(tmp_path, data, name="policy.json"):
@@ -96,7 +96,7 @@ def _one_of_each(tmp_path) -> dict:
 def test_the_always_map_matches_what_complete_scans_list(tmp_path):
     """ALWAYS must name exactly checks that a complete scan lists, or a policy would report false violations."""
     pytest.importorskip("numpy")
-    from modelsentry.policy import MODEL_FORMATS
+    from provensor.policy import MODEL_FORMATS
     assert set(ALWAYS) == set(MODEL_FORMATS)
     for fmt, path in _one_of_each(tmp_path).items():
         for deep in (True, False):
@@ -159,7 +159,7 @@ def test_policy_decides_the_exit_code_and_reaches_every_report(tmp_path, capsys)
 
 
 def test_markdown_keeps_hostile_names_inert(tmp_path):
-    from modelsentry.report import render_markdown
+    from provensor.report import render_markdown
     name = tmp_path / "a|b`<img src=x onerror=alert(1)>.pkl"
     name.write_bytes(fx.malicious_pickle() if hasattr(fx, "malicious_pickle") else b"\x80\x04cos\nsystem\n(S'id'\ntR.")
     md = render_markdown(scan_paths([str(name)], Options()))

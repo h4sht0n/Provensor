@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/h4sht0n/modelsentry/schemas/finding-v1.json",
+  "title": "provensor finding, schema version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "engine", "rule", "rule_title", "category", "severity", "status",
+               "confidence", "title", "evidence", "artifact", "remediation", "reproduce"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "id": {"type": "string", "pattern": "^MS-[0-9A-F]{20}$"},
+    "engine": {"enum": ["static", "behavioral"]},
+    "rule": {"type": "string", "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)+$"},
+    "rule_title": {"type": "string"},
+    "category": {"enum": ["integrity", "embedded-payload", "path-traversal", "native-code", "remote-code", "tampering",
+                          "prompt-injection", "data-exfiltration", "policy", "unsafe-deserialization", "embedded-code",
+                          "template-code", "archive", "container-structure", "behavior", "other"]},
+    "severity": {"enum": ["info", "low", "medium", "high", "critical"]},
+    "status": {"enum": ["confirmed", "suspected", "heuristic", "informational", "inconclusive"]},
+    "confidence": {
+      "type": "object", "additionalProperties": false, "required": ["score", "label"],
+      "properties": {"score": {"type": "number", "minimum": 0, "maximum": 1}, "label": {"enum": ["low", "medium", "high"]}}
+    },
+    "title": {"type": "string", "minLength": 1},
+    "evidence": {
+      "type": "array",
+      "items": {"type": "object", "additionalProperties": false, "required": ["kind", "value"],
+                "properties": {"kind": {"type": "string"}, "value": {"type": "string"}}}
+    },
+    "artifact": {
+      "type": "object", "additionalProperties": false, "required": ["path", "format", "sha256"],
+      "properties": {
+        "path": {"type": "string"}, "label": {"type": "string"}, "format": {"type": "string"},
+        "size": {"type": "integer", "minimum": 0},
+        "sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        "location": {"type": ["string", "null"]}
+      }
+    },
+    "remediation": {"type": "string"},
+    "reproduce": {
+      "type": "object", "required": ["tool", "version"],
+      "properties": {"tool": {"type": "string"}, "version": {"type": "string"}, "options": {"type": "object"}}
+    }
+  }
+}

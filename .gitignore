@@ -6,7 +6,7 @@ dist/
 .pytest_cache/
 .venv/
 venv/
-modelsentry-reports/
+provensor-reports/
 *.gguf
 *.safetensors
 *.partial-*
