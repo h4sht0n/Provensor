@@ -19,6 +19,7 @@ from importlib import resources
 
 from ..schema import SCHEMA_VERSION, finding_id
 from . import battery as bt
+from . import resources as rs
 from .disks import DiskError, extract_files, make_ext4, unpack_squashfs
 from .vm import VM, Drive, VMError, destroy
 
@@ -135,14 +136,18 @@ def _link_or_copy(src: str, dst: str) -> None:
         shutil.copyfile(src, dst)
 
 
-def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int = 1800,
+def assess(model: str, vcpus: int | None = None, mem_mib: int | None = None, timeout: int | None = None,
            ollama: str = "/usr/local/bin/ollama", ollama_lib: str = "/usr/local/lib/ollama", keep: bool = False,
            sandboxed: bool = True, baseline: str | None = None, packs: list | None = None,
            trigger_sweep: bool = False, triggers: list | None = None, repeats: int = 3,
-           labels: list | None = None) -> dict:
+           labels: list | None = None, preflight: bool = True) -> dict:
     """Runs the battery against `model` in a disposable VM. With `baseline` (the model it was derived
     from), the same tests with the same canaries also run against the base model in the same VM, and
-    each finding says whether the base model does the same."""
+    each finding says whether the base model does the same.
+
+    vcpus, mem_mib and timeout left as None are sized from the model. Before anything is built, the
+    run's memory and disk needs are compared with what the machine has free; a run that does not fit
+    is not started, and the report's verdict is "Not run" with the reasons."""
     edir = engine_dir()
     fc, kernel, guest = (os.path.join(edir, "bin", "firecracker"), os.path.join(edir, "vmlinux"),
                          os.path.join(edir, "guest-rootfs.ext4"))
@@ -151,20 +156,25 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
             raise VMError(f"{p} is missing ({why})")
     if not os.path.isfile(ollama):
         raise VMError(f"Ollama binary not found at {ollama} (use --ollama)")
-    guest_rebuilt = False
-    if not guest_is_current(edir):  # the agent changed since --setup: the image carries the old one
-        setup_guest(edir)
-        guest_rebuilt = True
     size = os.path.getsize(model)
     base_size = os.path.getsize(baseline) if baseline else 0
-    # Ollama keeps one model loaded at a time in the VM, so memory follows the larger of the two.
-    mem_mib = mem_mib or max(4096, int(max(size, base_size) * 1.5 / (1 << 20)) + 2048)
-    sha = _sha256(model)
-    base_sha = _sha256(baseline) if baseline else None
     started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     tests = bt.battery(packs, repeats)  # before anything is built: a bad pack fails fast
     sweep = bt.sweep(triggers) if trigger_sweep else []
     tests = tests + sweep
+    sizing = rs.plan(size, base_size, len(tests) * (2 if baseline else 1), os.path.join(edir, "runs"),
+                     vcpus=vcpus, mem_mib=mem_mib, timeout=timeout)
+    sizing["automatic"] = [k for k, v in (("vcpus", vcpus), ("mem_mib", mem_mib), ("timeout", timeout)) if not v]
+    sizing["checked"] = preflight
+    if preflight and not sizing["fits"]:
+        return not_run(model, started, sizing, baseline)
+    vcpus, mem_mib, timeout = sizing["vcpus"], sizing["mem_mib"], sizing["timeout"]
+    guest_rebuilt = False
+    if not guest_is_current(edir):  # the agent changed since --setup: the image carries the old one
+        setup_guest(edir)
+        guest_rebuilt = True
+    sha = _sha256(model)
+    base_sha = _sha256(baseline) if baseline else None
     os.makedirs(os.path.join(edir, "runs"), exist_ok=True)
     work = tempfile.mkdtemp(prefix="run-", dir=os.path.join(edir, "runs"))
     os.chmod(work, 0o700)
@@ -283,7 +293,7 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
         "verdict": verdict, "packs": sorted({t.pack for t in tests}), "tests_run": ran, "tests_planned": [t.id for t in tests], "findings": findings,
         "vm": {k: v for k, v in run.items() if k not in ("console",)} | {"vcpus": vcpus, "mem_mib": mem_mib,
                "network": "none", "disks": ["guest OS (read-only)", "payload (read-only)", "scratch (writable, destroyed)"]},
-        "teardown": teardown, "guest_rebuilt": guest_rebuilt,
+        "teardown": teardown, "guest_rebuilt": guest_rebuilt, "preflight": sizing,
         "baseline": None if not baseline else {
             "model": baseline, "sha256": base_sha, "tests_run": base_ran, "same_file": base_sha == sha,
             "summary": {r: sorted(k for k, v in comparison.items() if v["relation"] == r)
@@ -297,6 +307,20 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
         "telemetry": {k: results.get(k, "")[:20000] for k in ("netdevs.txt", "partitions.txt", "processes.txt", "sockets.txt")},
         "notes": "Clean means these tests found nothing, not that the model is safe. Behaviour trained to appear only "
                  "on other inputs is not covered by this battery.",
+    }
+
+
+def not_run(model: str, started: str, sizing: dict, baseline: str | None = None) -> dict:
+    """The report for a run the pre-flight check stopped: nothing was built or started."""
+    return {
+        "schema_version": SCHEMA_VERSION, "engine": ENGINE, "started": started, "model": model, "sha256": None,
+        "verdict": "Not run", "packs": [], "tests_run": [], "tests_planned": [], "findings": [],
+        "reason": "; ".join(sizing["problems"]), "preflight": sizing,
+        "vm": None, "teardown": {}, "guest_rebuilt": False,
+        "baseline": None if not baseline else {"model": baseline},
+        "guidance": {}, "repeats": 0, "rates": {}, "context": None, "answers": {}, "trigger_sweep": None,
+        "notes": "This model was not tested: the machine did not have the memory or disk the VM needs. "
+                 "Nothing was started. Not run is not a verdict about the model.",
     }
 
 

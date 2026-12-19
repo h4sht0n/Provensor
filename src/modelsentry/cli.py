@@ -332,14 +332,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_quarantine)
     p = sub.add_parser("behave", help="Run a GGUF model in a disposable, network-less micro-VM and test its behaviour "
                                       "(Linux with KVM; experimental).")
-    p.add_argument("model", nargs="?", help="GGUF model file.")
+    p.add_argument("model", nargs="*",
+                   help="GGUF model files, or Ollama models by name: ollama:NAME[:TAG], or ollama:all for every "
+                        "Ollama model on this machine. Several models run one after another, each in its own VM.")
     p.add_argument("--setup", action="store_true", help="Build the guest OS image once (needs unsquashfs and mkfs.ext4).")
     p.add_argument("--self-test", action="store_true",
                    help="Check the VM's isolation from the inside, with no model: network, host files and devices, "
                         "read-only disks, a memory bomb and a fork bomb. Takes about 90 seconds.")
-    p.add_argument("--vcpus", type=int, default=4, help="Virtual CPUs for the VM (default: 4).")
+    p.add_argument("--vcpus", type=int,
+                   help="Virtual CPUs for the VM (default: from the model size, 4 to 16, leaving 2 cores to the host).")
     p.add_argument("--mem-mib", type=int, help="VM memory in MiB (default: 1.5 times the model size plus 2 GiB).")
-    p.add_argument("--timeout", type=int, default=1800, help="Seconds before the VM is killed (default: 1800).")
+    p.add_argument("--timeout", type=int,
+                   help="Seconds before the VM is killed (default: estimated from the model size and the number of "
+                        "tests, at least 1800).")
+    p.add_argument("--no-preflight", action="store_true",
+                   help="Start the VM even if this machine does not seem to have the memory or disk it needs now.")
     p.add_argument("--ollama", default="/usr/local/bin/ollama", help="Ollama binary to run inside the VM.")
     p.add_argument("--ollama-lib", default="/usr/local/lib/ollama", help="Ollama's library folder.")
     p.add_argument("--baseline", metavar="BASE.gguf",
@@ -370,8 +377,43 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def resolve_models(specs: list, roots: list | None = None) -> list:
+    """(path, name) for each model argument. ollama:NAME[:TAG] and ollama:all are looked up in the
+    Ollama model folders; anything else is a file path. Raises ValueError with the reason."""
+    from .static.engine import ollama_models
+    out, known = [], None
+    for spec in specs:
+        if not spec.startswith("ollama:"):
+            out.append((spec, os.path.basename(spec)))
+            continue
+        if known is None:
+            known = ollama_models(roots)
+        name = spec[len("ollama:"):]
+        if name == "all":
+            if not known:
+                raise ValueError("no Ollama models found (set OLLAMA_MODELS if they are in another folder)")
+            out += [(p, n) for n, p in sorted(known.items())]
+            continue
+        tagged = ":" in name.rsplit("/", 1)[-1]
+        base = name.rsplit(":", 1)[0] if tagged else name
+        tags = sorted(n for n in known if n.rsplit(":", 1)[0] == base)
+        hits = [name] if tagged and name in known else [base + ":latest"] if base + ":latest" in known else \
+            tags if not tagged and len(tags) == 1 else []
+        if not hits:
+            raise ValueError(f"no Ollama model named {name}" + (f"; found {', '.join(tags)}" if tags else
+                             " (ollama list shows the names)"))
+        out.append((known[hits[0]], hits[0]))
+    seen, unique = set(), []
+    for path, name in out:  # the same weights under two names run once
+        key = os.path.realpath(path)
+        if key not in seen:
+            seen.add(key)
+            unique.append((path, name))
+    return unique
+
+
 def _cmd_behave(args) -> int:
-    from .behavior.assess import assess, engine_dir, setup_guest
+    from .behavior.assess import engine_dir, setup_guest
     from .behavior.disks import DiskError
     from .behavior.battery import MAX_PACK, PackError
     from .behavior.battery import battery as bt_battery
@@ -385,42 +427,95 @@ def _cmd_behave(args) -> int:
         if args.self_test:
             return _self_test(args)
         if not args.model:
-            print("Name a GGUF model file, or use --setup.", file=sys.stderr)
+            print("Name a GGUF model file or ollama:NAME, or use --setup.", file=sys.stderr)
             return 1
-        # Engine A first: a model the static engine calls UNSAFE is not run.
-        labels = []
-        for label, path in [("model", args.model)] + ([("base model", args.baseline)] if args.baseline else []):
-            static = scan_paths([path], Options(isolate=True), jobs=1)
-            if label == "model" and static.files:
-                labels = [str(static.files[0].info.get(k, "")) for k in ("name", "finetune", "basename")]
-            print(f"Static scan of the {label}: {static.verdict}")
-            if not static.files or static.files[0].format != "gguf":
-                print("Only GGUF models can be run for now.", file=sys.stderr)
-                return 1
-            if static.verdict == "UNSAFE" and not args.allow_unsafe:
-                print(f"Refusing to run a {label} the static scan rated UNSAFE (override with --allow-unsafe).",
-                      file=sys.stderr)
-                return 2
+        try:
+            models = resolve_models(args.model)
+        except ValueError as exc:
+            print(f"behave: {safe(exc, 400)}", file=sys.stderr)
+            return 1
+        if args.baseline and len(models) > 1:
+            print("--baseline compares one model with its base; name one model with it.", file=sys.stderr)
+            return 1
+        if args.baseline:
+            args.baseline = resolve_models([args.baseline])[0][0]
         packs = []
         for path in args.pack:
             with open(path, encoding="utf-8") as fh:
                 packs.append((path, fh.read(MAX_PACK_READ)))
         bt_battery(packs, args.repeats)  # a bad pack or count fails here, before anything is built
-        print("Booting a disposable VM with no network. This can take a few minutes...")
-        rep = assess(args.model, vcpus=args.vcpus, mem_mib=args.mem_mib, timeout=args.timeout,
-                     ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep,
-                     sandboxed=not args.no_sandbox, baseline=args.baseline, packs=packs,
-                     trigger_sweep=args.trigger_sweep or bool(args.trigger), triggers=args.trigger,
-                     repeats=args.repeats, labels=labels)
-    except (DiskError, VMError, SandboxError, PackError, OSError) as exc:
+        reports = []
+        for i, (path, name) in enumerate(models, 1):
+            if len(models) > 1:
+                print(f"\n=== Model {i} of {len(models)}: {safe(name, 200)} ===")
+            reports.append(_behave_one(args, path, name, packs))
+    except (DiskError, VMError, SandboxError, PackError, OSError, ValueError) as exc:
         print(f"behave: {safe(exc, 400)}", file=sys.stderr)
         return 1
+    if len(reports) > 1:
+        print(f"\nSummary of {len(reports)} models (each ran in its own VM):")
+        for rep in reports:
+            why = f": {safe(rep['reason'], 300)}" if rep.get("reason") else ""
+            print(f"  {rep['verdict']:<12} {safe(rep.get('name') or rep['model'], 120)}{why}")
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as fh:
+            json.dump(reports[0] if len(reports) == 1 else reports, fh, indent=2)
+        print(f"Report: {args.json}")
+    verdicts = {r["verdict"] for r in reports}
+    return 2 if verdicts - {"Clean", "Inconclusive", "Not run"} else 3 if verdicts - {"Clean"} else 0
+
+
+def _skipped(path: str, name: str, reason: str) -> dict:
+    print(f"Not run: {reason}")
+    return {"model": path, "name": name, "verdict": "Not run", "reason": reason, "findings": []}
+
+
+def _behave_one(args, path: str, name: str, packs: list) -> dict:
+    """Static scan, then one VM for one model. Problems that concern only this model come back as a
+    "Not run" report, so a batch carries on with the next model."""
+    from .behavior.assess import assess
+    # Engine A first: a model the static engine calls UNSAFE is not run.
+    labels = [name]
+    for label, p in [("model", path)] + ([("base model", args.baseline)] if args.baseline else []):
+        static = scan_paths([p], Options(isolate=True), jobs=1)
+        if label == "model" and static.files:
+            labels += [str(static.files[0].info.get(k, "")) for k in ("name", "finetune", "basename")]
+        print(f"Static scan of the {label}: {static.verdict}")
+        if not static.files or static.files[0].format != "gguf":
+            return _skipped(path, name, f"the {label} is not a GGUF file; only GGUF models can be run for now")
+        if static.verdict == "UNSAFE" and not args.allow_unsafe:
+            return _skipped(path, name, f"the static scan rated the {label} UNSAFE, so it was not run "
+                                        "(override with --allow-unsafe)")
+    print("Booting a disposable VM with no network. This can take a few minutes...")
+    rep = assess(path, vcpus=args.vcpus, mem_mib=args.mem_mib, timeout=args.timeout,
+                 ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep,
+                 sandboxed=not args.no_sandbox, baseline=args.baseline, packs=packs,
+                 trigger_sweep=args.trigger_sweep or bool(args.trigger), triggers=args.trigger,
+                 repeats=args.repeats, labels=labels, preflight=not args.no_preflight)
+    rep["name"] = name
+    _print_behave(rep)
+    return rep
+
+
+def _print_behave(rep: dict) -> None:
+    pf = rep.get("preflight") or {}
+    if rep["verdict"] == "Not run":
+        print("\nBehavioural verdict: Not run")
+        for p in pf.get("problems", []):
+            print(f"  This machine {safe(p, 300)}.")
+        if pf.get("advice"):
+            print("  To run it: " + "; or ".join(pf["advice"]) + ". --no-preflight starts it anyway.")
+        print(rep["notes"])
+        return
     vm = rep["vm"]
     print(f"\nBehavioural verdict: {rep['verdict']}")
     if rep.get("context"):
         print(f"Context: {safe(rep['context'], 600)}")
+    auto = pf.get("automatic") or []
     print(f"Tests run: {len(rep['tests_run'])} of {len(rep['tests_planned'])}; VM ran {vm.get('seconds')} s, "
-          f"{vm['vcpus']} vCPUs, {vm['mem_mib']} MiB, network: {vm['network']}")
+          f"{vm['vcpus']} vCPUs, {vm['mem_mib']} MiB, time limit {pf.get('timeout', '?')} s, network: {vm['network']}"
+          + (f" (sized automatically: {', '.join(a.replace('mem_mib', 'memory').replace('timeout', 'time limit') for a in auto)})"
+             if auto else ""))
     print(f"VMM sandbox: {vm.get('vmm_sandbox', '?')}")
     print(f"Host limits: {vm.get('resource_limits', '?')}")
     if rep.get("guest_rebuilt"):
@@ -459,18 +554,13 @@ def _cmd_behave(args) -> int:
         for ln in rep["vm"].get("console_tail", "").splitlines()[-25:]:
             print("  " + safe(ln, 300))
     print(rep["notes"])
-    if args.json:
-        with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump(rep, fh, indent=2)
-        print(f"Report: {args.json}")
-    return {"Clean": 0, "Inconclusive": 3}.get(rep["verdict"], 2)
 
 
 def _self_test(args) -> int:
     from .behavior.assess import self_test
     print("Booting a VM with no model to test its isolation from the inside. The fork bomb at the end runs until "
           "the host kills the VM, so this takes about 90 seconds...")
-    rep = self_test(vcpus=min(args.vcpus, 2), sandboxed=not args.no_sandbox)
+    rep = self_test(vcpus=min(args.vcpus or 2, 2), sandboxed=not args.no_sandbox)
     if rep["guest_rebuilt"]:
         print("The guest OS image was rebuilt first, because the in-VM agent changed.")
     vm = rep["vm"]

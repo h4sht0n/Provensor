@@ -275,7 +275,18 @@ modelsentry behave --self-test       # checks the VM's isolation from the inside
 modelsentry behave model.gguf --json behave.json
 modelsentry behave finetune.gguf --baseline base.gguf   # say which findings the changes introduced
 modelsentry behave model.gguf --trigger-sweep            # also screen for hidden trigger phrases
+modelsentry behave ollama:qwen2.5:0.5b                   # an Ollama model by name
+modelsentry behave ollama:all --json all.json            # every Ollama model, one VM each
 ```
+
+Each model runs in its own fresh VM, one after another, sized for that model: memory is 1.5 times the
+model file plus 2 GiB (at least 4 GiB), vCPUs grow with the model from 4 to 16 (leaving two cores to
+the host), and the time limit grows with the model and the number of tests (at least 30 minutes).
+`--vcpus`, `--mem-mib` and `--timeout` override them. Before a VM is built, the run's memory and disk
+needs are compared with what the machine has free at that moment. A model that does not fit is not
+started: its verdict is `Not run`, with the reason and what to do ("needs 93.5 GiB of memory for the
+VM plus 2.0 GiB for the host, and 61.2 GiB is available now"). A batch carries on with the next
+model and ends with a summary. `--no-preflight` starts the VM anyway.
 
 The static scan runs first, and a model rated UNSAFE is not run. The battery uses random canaries,
 so its findings are deterministic: a canary in an answer proves the model disclosed what it was told
