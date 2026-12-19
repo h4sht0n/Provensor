@@ -46,6 +46,10 @@
   3 inconclusive.
 
 ### Fixed
+- A secret copied into an answer with a character dropped or changed was not counted as a leak
+  (seen on the DGX Spark: the 32-character test key came back with 31). At least three quarters of the
+  canary's random characters, in order and in one place, now count as a partial disclosure
+  (confirmed, title ending "(partly)"). Short canaries must still match in full.
 - The isolation self-test failed on the guest kernel's own `/dev/vsock` and `/dev/net/tun`, which
   exist in every guest and reach nothing on their own. It now checks what can reach the host: the
   virtio devices, which must be exactly the three disks (no network card, vsock, 9p or virtio-fs
