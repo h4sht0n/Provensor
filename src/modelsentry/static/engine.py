@@ -59,6 +59,7 @@ class Options:
     isolate: bool = False
     file_timeout: float = 300.0  # seconds, plus 1 s for every 64 MiB of the file
     max_memory: int = 4 << 30  # bytes of heap per worker (RLIMIT_DATA); 0 = no limit
+    identify: bool = False  # record host and user names in the report (off: reports are often shared)
 
 
 @dataclass
@@ -275,13 +276,17 @@ def _walk(root: str, skipped: list | None = None, contain: str | None = None):
 
 
 def environment(opts: Options, jobs: int) -> dict:
-    """Who ran the scan, where, and with which settings. Recorded in every report for audit."""
-    try:
-        user = getpass.getuser()
-    except Exception:
-        user = "unknown"
-    return {
-        "host": socket.gethostname(), "user": user,
+    """Which code ran the scan, on what system, with which settings. Host and user names only with
+    `identify`: reports get shared, and those names say who scanned what where."""
+    from ..core import VERSION
+    env = {"modelsentry": VERSION}
+    if opts.identify:
+        try:
+            user = getpass.getuser()
+        except Exception:
+            user = "unknown"
+        env.update({"host": socket.gethostname(), "user": user})
+    return env | {
         "system": f"{platform.system()} {platform.release()} ({platform.machine()})",
         "python": platform.python_version(), "parallel jobs": jobs,
         "full-file pass": "on" if opts.deep else "off", "strict mode": "on" if opts.strict else "off",

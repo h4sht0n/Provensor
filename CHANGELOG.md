@@ -93,6 +93,10 @@
   root on every run.
 
 ### Changed
+- **Reports name the exact code and leave people out.** The version is now `0.4.0.dev0`, and a copy run
+  from a git checkout adds its commit (`0.4.0.dev0+g1a2b3c4d5e6f`), shown in every report, the JSON
+  environment and `--version`. Host and user names are no longer recorded unless you pass `--identify`,
+  because reports are often shared outside the machine that produced them.
 - Template comparison with the base model now says what kind of difference it found. When the
   template logic is identical and the only change is doubled braces in literal text (`{{` for `{`,
   seen in Qwen2.5 GGUF files), the finding is low severity and explained. When only the wording

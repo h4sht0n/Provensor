@@ -41,7 +41,22 @@ def test_parallel_matches_sequential(tmp_path):
     assert [r.path for r in par.files] == [r.path for r in seq.files]  # report order does not depend on timing
     assert {p for p, _ in par.ignored} == {p for p, _ in seq.ignored}
     assert any("empty file" in why for _, why in par.ignored)
-    assert par.environment["parallel jobs"] == 3 and par.environment["host"]
+    assert par.environment["parallel jobs"] == 3 and "host" not in par.environment and "user" not in par.environment
+    assert par.environment["modelsentry"].startswith("0.4.0")
+
+
+def test_reports_name_the_code_and_identify_people_only_on_request(tmp_path):
+    from dataclasses import replace
+    from modelsentry import core
+    from modelsentry.report import render_html
+    d = models(tmp_path)
+    scan = scan_paths([str(d)], replace(O, identify=True), jobs=1)
+    assert scan.environment["host"] and scan.environment["user"]
+    plain = scan_paths([str(d)], O, jobs=1)
+    html = render_html(plain)
+    assert core.VERSION in html and plain.environment["modelsentry"] == core.VERSION
+    if os.path.isdir(os.path.join(os.path.dirname(__file__), "..", ".git")):
+        assert core.COMMIT and core.VERSION.endswith("+g" + core.COMMIT)
 
 
 def test_cli_parallel_run_through_python_m(tmp_path):
