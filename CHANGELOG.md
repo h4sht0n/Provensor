@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Added
+- **Faster scans of large files.** The full-file pass now searches for embedded executables on
+  several cores while the file is read and hashed in order: the cores left over once each parallel
+  job has one, at most eight per file. A 1.5 GB GGUF went from 11.6 s to 4.0 s on four cores, with
+  identical results.
+- **Result cache.** A file unchanged since an earlier scan by the same code with the same options
+  is not read again; its result is reused and marked as such in the report and terminal (a 1.5 GB
+  file: 0.3 s). Unchanged means the same inode, size, modification and status-change time; the key
+  also holds a hash of the scanner's source, so updates start fresh. Files changed in the last two
+  seconds and results that ended in an error are not cached. New: `--no-cache`,
+  `modelsentry cache clear`, `modelsentry cache where`. `behave` uses it for its static pre-scan.
 - **Behavioural reports.** `behave` now writes HTML, PDF and JSON reports to `./modelsentry-reports`
   by default, as `scan` does, instead of printing to the terminal and writing JSON only with `--json`.
   A batch gets one report with a summary table and a section per model: verdict, context, findings
@@ -72,6 +82,8 @@
   3 inconclusive.
 
 ### Fixed
+- Behavioural reports said "1 tries per test"; a single try now reads "1 try per test" and suggests
+  `--repeats 3` for failure rates.
 - HTML reports filled high and critical findings with the badge colour instead of only marking
   their edge, which made the text hard to read.
 - A secret copied into an answer with a character dropped or changed was not counted as a leak

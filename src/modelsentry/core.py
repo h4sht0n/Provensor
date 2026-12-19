@@ -392,32 +392,76 @@ def exe_signatures(buf: bytes, base: int = 0, scripts: bool = False) -> list:
     return sorted(set(hits))
 
 
+THREADS = 1  # threads for the signature search of one large read; the engine sets it per process
+PARALLEL_MIN = 64 << 20  # below this, threads cost more than they save
+CHUNK = 8 << 20
+
+
+def _chunk_work(b: bytes, buf, b0: int, final: bool, scripts: bool, sig_limit) -> tuple:
+    """One piece of a read: its non-zero byte count and the signature hits that belong to it. numpy and
+    the searches release the interpreter lock, so pieces run in parallel on separate cores."""
+    nz = int(_np.count_nonzero(_np.frombuffer(b, dtype=_np.uint8))) if _np is not None else len(b) - b.count(0)
+    hits = []
+    if buf is not None:
+        for o, label in exe_signatures(buf, b0, scripts):
+            # A hit in the carried tail is reported when the next piece arrives.
+            if (final or o < b0 + len(buf) - OVERLAP) and (sig_limit is None or o < sig_limit):
+                hits.append((o, label))
+    return nz, hits
+
+
 def stream_scan(f, start: int, length: int, hasher=None, sigs: bool = True, scripts: bool = False,
-                sample: int = 0, sig_limit: int | None = None):
-    """Reads [start, start+length) once. Returns (non-zero byte count, first `sample` bytes, signature hits)."""
+                sample: int = 0, sig_limit: int | None = None, threads: int | None = None):
+    """Reads [start, start+length) once. Returns (non-zero byte count, first `sample` bytes, signature hits).
+
+    The file is read and hashed in order on this thread; counting and the signature search of each
+    piece run on up to `threads` worker threads (default: THREADS) for reads of PARALLEL_MIN or more.
+    The result is the same either way."""
+    threads = THREADS if threads is None else threads
+    pool = None
+    if threads > 1 and length >= PARALLEL_MIN:
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(max_workers=threads, thread_name_prefix="ms-scan")
     f.seek(start)
     nonzero, samp, hits, carry = 0, b"", [], b""
+    seen = set()
+    pending = []
+
+    def collect(res) -> None:
+        nonlocal nonzero
+        nz, found = res
+        nonzero += nz
+        for h in found:
+            if h not in seen:
+                seen.add(h)
+                hits.append(h)
+
     off, remaining = start, length
-    while remaining > 0:
-        b = f.read(min(remaining, 8 << 20))
-        if not b:
-            break
-        remaining -= len(b)
-        progress.advance(len(b))
-        if hasher is not None:
-            hasher.update(b)
-        nonzero += len(b) - b.count(0)
-        if len(samp) < sample:
-            samp += b[: sample - len(samp)]
-        if sigs:
-            buf = carry + b
-            b0 = off - len(carry)
-            final = remaining <= 0
-            for o, label in exe_signatures(buf, b0, scripts):
-                # A hit in the carried tail is reported when the next piece arrives.
-                if (final or o < b0 + len(buf) - OVERLAP) and (sig_limit is None or o < sig_limit):
-                    if (o, label) not in hits:
-                        hits.append((o, label))
-            carry = buf[-OVERLAP:]
-        off += len(b)
+    try:
+        while remaining > 0:
+            b = f.read(min(remaining, CHUNK))
+            if not b:
+                break
+            remaining -= len(b)
+            progress.advance(len(b))
+            if hasher is not None:
+                hasher.update(b)
+            if len(samp) < sample:
+                samp += b[: sample - len(samp)]
+            buf = carry + b if sigs else None
+            args = (b, buf, off - len(carry), remaining <= 0, scripts, sig_limit)
+            if sigs:
+                carry = buf[-OVERLAP:]
+            off += len(b)
+            if pool is None:
+                collect(_chunk_work(*args))
+                continue
+            pending.append(pool.submit(_chunk_work, *args))
+            while len(pending) >= 2 * threads:  # bounds memory: at most 2 pieces per thread in flight
+                collect(pending.pop(0).result())
+        for fu in pending:
+            collect(fu.result())
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
     return nonzero, samp, hits

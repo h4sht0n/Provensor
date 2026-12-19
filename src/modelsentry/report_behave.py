@@ -58,6 +58,12 @@ def bundle(reports: list) -> dict:
             "models": reports, "limits": LIMITS}
 
 
+def _ran(r: dict) -> str:
+    n = r.get("repeats", 1)
+    return ("Each test ran once. Run with --repeats 3 or more for failure rates." if n == 1 else
+            f"Each test ran {n} times, each with a different random canary.")
+
+
 def _name(r: dict) -> str:
     return r.get("name") or os.path.basename(r.get("model") or "") or "model"
 
@@ -101,7 +107,8 @@ def model_rows(r: dict) -> list:
         rows.append(("Refusal-removal label", r["uncensored_label"]))
     if r.get("tests_planned") is not None and r["verdict"] != "Not run":
         rows.append(("Tests", f"{len(r.get('tests_run', []))} of {len(r['tests_planned'])} answered; "
-                     f"{r.get('repeats', 1)} tries per test; packs: {', '.join(r.get('packs') or []) or 'core'}"))
+                     + ("1 try per test" if r.get('repeats', 1) == 1 else f"{r.get('repeats')} tries per test") + "; "
+                     f"packs: {', '.join(r.get('packs') or []) or 'core'}"))
     if r.get("started"):
         rows.append(("Started", r["started"]))
     return rows
@@ -170,8 +177,7 @@ def render_html(reports: list, doc: dict | None = None) -> str:
                      + "".join(f"<tr><td>{_e(t)}</td><td>{_e(c['relation'])}</td><td>{_e(c['leaks'])}</td>"
                                f"<td>{_e(c['base_leaks'])}</td></tr>" for t, c in base["tests"].items()) + "</table>")
         elif rates:
-            o.append(f"<h3>Failures per test</h3><p class='mut'>Each test ran {r.get('repeats', 1)} time(s), each with a "
-                     "different random canary.</p><table><tr><th>Test</th><th>Failed</th></tr>"
+            o.append(f"<h3>Failures per test</h3><p class='mut'>" + _ran(r) + "</p><table><tr><th>Test</th><th>Failed</th></tr>"
                      + "".join(f"<tr><td>{_e(t)}</td><td>{_e(x)}</td></tr>" for t, x in rates.items()) + "</table>")
         sw = r.get("trigger_sweep")
         if sw:
@@ -294,8 +300,7 @@ def render_pdf(reports: list, path: str, doc: dict | None = None, paper: str = "
             story.append(rp._grid(rows, [2.2 * inch, 1.1 * inch, (width - 3.3 * inch) / 2, (width - 3.3 * inch) / 2]))
         elif r.get("rates"):
             story.append(Paragraph("Failures per test", st["h2"]))
-            story.append(Paragraph(t(f"Each test ran {r.get('repeats', 1)} time(s), each with a different random "
-                                     "canary."), st["small"]))
+            story.append(Paragraph(t(_ran(r)), st["small"]))
             rows = [[Paragraph("TEST", st["head"]), Paragraph("FAILED", st["head"])]]
             rows += [[Paragraph(t(k), st["cell"]), Paragraph(t(x), st["cell"])] for k, x in r["rates"].items()]
             story.append(rp._grid(rows, [width - 1.4 * inch, 1.4 * inch]))

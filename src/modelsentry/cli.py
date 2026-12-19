@@ -40,7 +40,7 @@ def _options(args) -> Options:
     opts = Options(deep=not args.no_deep, strict=args.strict, isolate=not getattr(args, "no_isolation", False),
                    file_timeout=float(getattr(args, "file_timeout", 300)),
                    max_memory=int(float(getattr(args, "max_memory_gb", 4)) * (1 << 30)),
-                   identify=bool(getattr(args, "identify", False)))
+                   identify=bool(getattr(args, "identify", False)), cache=not getattr(args, "no_cache", True))
     try:
         if getattr(args, "base_template", None):
             from .remote import load_base_local
@@ -273,6 +273,8 @@ def _common(p, base: bool = True) -> None:
                    help="Analyse files in this process without time or memory limits. Faster to start, less safe.")
     p.add_argument("--suppress", metavar="FILE",
                    help="JSON file of reviewed false positives, pinned to file hashes (see README). Critical findings cannot be suppressed.")
+    p.add_argument("--no-cache", action="store_true",
+                   help="Scan every file again, even one unchanged since an earlier scan with the same version and options.")
     p.add_argument("--no-deep", action="store_true",
                    help="Skip the full-file pass (hash, embedded-executable search, weight blocks). Faster, but INCOMPLETE.")
     p.add_argument("--report-dir", default="modelsentry-reports", help="Folder for the HTML and JSON report (default: ./modelsentry-reports).")
@@ -375,6 +377,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-unsafe", action="store_true",
                    help="Run the model even if the static scan says UNSAFE. Not recommended.")
     p.set_defaults(func=_cmd_behave)
+    p = sub.add_parser("cache", help="Manage the cache of results for unchanged files.")
+    p.add_argument("action", choices=["clear", "where"])
+    p.set_defaults(func=_cmd_cache)
     p = sub.add_parser("checks", help="List every security check the tool performs.")
     p.set_defaults(func=_cmd_checks)
     p = sub.add_parser("demo", help="Write harmless sample files (clean and poisoned) to try the scanner on.")
@@ -416,6 +421,15 @@ def resolve_models(specs: list, roots: list | None = None) -> list:
             seen.add(key)
             unique.append((path, name))
     return unique
+
+
+def _cmd_cache(args) -> int:
+    from .static import cache
+    if args.action == "where":
+        print(cache.cache_dir())
+    else:
+        print(f"Deleted {cache.clear()} cached result(s) from {cache.cache_dir()}")
+    return 0
 
 
 def _cmd_behave(args) -> int:

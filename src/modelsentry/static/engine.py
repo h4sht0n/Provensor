@@ -60,6 +60,8 @@ class Options:
     file_timeout: float = 300.0  # seconds, plus 1 s for every 64 MiB of the file
     max_memory: int = 4 << 30  # bytes of heap per worker (RLIMIT_DATA); 0 = no limit
     identify: bool = False  # record host and user names in the report (off: reports are often shared)
+    threads: int = 0  # threads for the full-file pass of one large file; 0 = the cores left over per job
+    cache: bool = False  # reuse the result for a file unchanged since an earlier scan with the same code and options
 
 
 @dataclass
@@ -320,10 +322,21 @@ def _test_hook(path: str) -> None:
 
 
 def _scan_target(slot: int, t: dict, opts: Options, emit) -> FileReport:
+    from .. import core
+    from . import cache
+    core.THREADS = max(1, opts.threads or 1)
     tok = progress.activate(progress.FileProgress(emit, slot))
     try:
         _test_hook(t["path"])
-        return scan_file(t["path"], opts, t.get("label", ""), t.get("sha"), t.get("hint"))
+        key = cache.key(t, opts) if opts.cache else None
+        rep = cache.load(key, t) if key else None
+        if rep is not None:
+            progress.advance(rep.size)
+            return rep
+        rep = scan_file(t["path"], opts, t.get("label", ""), t.get("sha"), t.get("hint"))
+        if key and cache.key(t, opts) == key:  # unchanged while it was being scanned
+            cache.store(key, rep)
+        return rep
     finally:
         progress.deactivate(tok)
 
@@ -494,6 +507,10 @@ def _run(targets: list, opts: Options, shown: list, jobs: int = 1, sink=None, sk
             seen.add(real)
             items.append(t)
     sink.begin([(t.get("label") or t["path"], _size(t["path"])) for t in items])
+    if not opts.threads:  # cores left over once each parallel job has one, at most 8 per file
+        par = min(jobs, len(items)) if (jobs > 1 and len(items) > 1) else 1
+        opts = replace(opts, threads=max(1, min(8, (os.cpu_count() or 1) // par)))
+    scan.environment["threads per file"] = opts.threads
     try:
         if (jobs > 1 and len(items) > 1) or (opts.isolate and items):
             results = _parallel(items, opts, min(jobs, len(items)), sink)
@@ -513,6 +530,9 @@ def _run(targets: list, opts: Options, shown: list, jobs: int = 1, sink=None, sk
         else:
             scan.files.append(rep)
     scan.seconds = time.monotonic() - t0
+    if opts.cache:
+        reused = sum(1 for r in scan.files if r.info.get("cached result"))
+        scan.environment["result cache"] = f"on; {reused} of {len(scan.files)} file(s) unchanged since an earlier scan"
     return scan
 
 
