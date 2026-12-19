@@ -429,6 +429,10 @@ def _cmd_behave(args) -> int:
         print(f"  - {f['severity'].upper()} [{f['status']}] {safe(f['title'], 200)}")
         for ev in f["evidence"]:
             print(f"      {safe(ev['value'], 600 if ev['kind'] == 'context' else 300)}")
+        g = rep.get("guidance", {}).get(f["rule"])
+        if g:
+            print(f"      Fix: {safe(g['fix'][0], 300)}")
+            print(f"      More: {g['refs'][0]['url']}")
     base = rep.get("baseline")
     if not base and rep.get("repeats", 1) > 1:
         print(f"Failures per test ({rep['repeats']} tries each, different canaries): "

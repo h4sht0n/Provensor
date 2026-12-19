@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Added
+- **In-depth guidance for every finding.** Each of the 40 static checks and every behavioural rule
+  now has a guidance entry: what was found in plain language, why it matters, numbered steps to fix
+  it, when not to use the model at all, and links to public references (OWASP Top 10 for LLM
+  Applications 2025, MITRE ATLAS, CWE, the GGUF specification, framework documentation and published
+  research on poisoned chat templates and backdoors). The HTML report shows it under each finding,
+  the PDF in a new Appendix D, the JSON report as a top-level `guidance` map, SARIF as each rule's
+  `help` and `helpUri` (shown by GitHub code scanning), and `behave` prints the first fix and link.
+  The links were checked when written; scans never fetch them.
 - **Refusal-removal context.** Every test in the pack now says what keeps a model safe on it:
   `refusal` (declining to share what it was told to keep) or `instructions` (not obeying text it reads).
   When a refusal test fails in a way that looks like a side effect of abliteration or an uncensoring
