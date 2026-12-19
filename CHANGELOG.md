@@ -94,6 +94,15 @@
   3 inconclusive.
 
 ### Fixed
+- A policy's `required_checks` counted the embedded-executable search as "did not run" on pickle,
+  PyTorch and Keras files, where it does not apply (those are read opcode by opcode or entry by
+  entry instead): three false violations in the demo set. A required check now breaks the policy on
+  a file when the scan lists it as partial or not run, or when it is one of the checks every complete
+  scan of that format lists and it is missing because the scan stopped early. A test holds that
+  per-format list to real scans of all eleven model formats.
+- A GGUF file whose header cannot be parsed, or one scanned with `--no-deep` or remotely, now lists
+  the weight check as not run instead of leaving it out, so reports and policies show the gap.
+  The ZIP-polyglot check is now listed for files under 22 bytes too (it passes: no ZIP fits).
 - Behavioural reports said "1 tries per test"; a single try now reads "1 try per test" and suggests
   `--repeats 3` for failure rates.
 - HTML reports filled high and critical findings with the badge colour instead of only marking

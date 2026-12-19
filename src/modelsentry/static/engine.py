@@ -152,8 +152,9 @@ SCANNERS = {
 
 def _generic(rep: FileReport, f, size: int, opts: Options, expect_sha: str | None) -> None:
     fmt = rep.format
+    if fmt not in ZIP_FORMATS and fmt not in TEXT_FORMATS:
+        rep.declare("generic.polyglot")  # a file under 22 bytes cannot hold a ZIP directory: it passes
     if fmt not in ZIP_FORMATS and fmt not in TEXT_FORMATS and size >= 22:
-        rep.declare("generic.polyglot")
         tail_len = min(size, 66_000)
         f.seek(size - tail_len)
         tail = f.read(tail_len)

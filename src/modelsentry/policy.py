@@ -13,9 +13,10 @@ A policy file is YAML or JSON, version 1:
 
 Every rule is optional except `policy`. Format rules apply to model and archive files, not to the
 configuration, template and documentation files beside them, which the verdict rule still covers.
-A required check fails a file when it did not run completely on it: a check the scan listed for that
-file as partial or not run, or a check of the file's own format family (gguf.*, st.*, pickle.*,
-generic.* for every model format, ...) that the scan did not list at all.
+A required check breaks the policy on a file when the scan lists it as partial or not run, or when it
+is a check every complete scan of that format lists (see ALWAYS) and this scan does not, because it
+stopped early. Checks that do not apply to a format (the embedded-executable search on a pickle,
+which is read opcode by opcode instead) never count against it.
 
 A scan meets the policy when no file breaks a rule; each broken rule is a violation with the file and
 the reason. The policy file's SHA-256 is recorded in every report, so a result names the exact rules
@@ -33,12 +34,27 @@ from .core import CHECKS, VERDICT_RANK, safe
 
 VERSION = 1
 MODEL_FORMATS = ("gguf", "safetensors", "pickle", "torch-zip", "npz", "npy", "keras", "hdf5", "onnx", "tf-pb", "zip")
-# Which formats a required check applies to even when the scan did not list it (for example, the
-# weight check is not listed at all when the full-file pass was skipped). Other checks count only
-# where the scan listed them.
-FAMILY = {"gguf": ("gguf",), "st": ("safetensors",), "pickle": ("pickle", "torch-zip"), "onnx": ("onnx",),
-          "npy": ("npy", "npz"), "keras": ("keras",), "h5": ("hdf5",), "tf": ("tf-pb",),
-          "archive": ("zip", "torch-zip", "keras", "npz"), "generic": MODEL_FORMATS}
+# The checks that a complete scan lists for every file of a format. A required check from this map
+# that a file's scan does not list at all means the scan stopped before reaching it (for example, a
+# GGUF header that could not be parsed), which breaks the policy. Checks that depend on what a file
+# holds (template.*, content.*, generic.integrity, ...) are not here: they count only where listed.
+# tests/test_policy.py checks this map against real scans of every format.
+_GENERIC = ("generic.embedded_exec", "generic.polyglot")
+_ARCHIVE = ("archive.paths", "archive.bomb", "archive.members")
+_PICKLE = ("pickle.parse", "pickle.imports", "pickle.structure")
+ALWAYS = {
+    "gguf": ("gguf.header", "gguf.metadata", "gguf.tensors", "gguf.padding", "gguf.trailing", "gguf.weights") + _GENERIC,
+    "safetensors": ("st.header", "st.layout", "st.metadata") + _GENERIC,
+    "pickle": _PICKLE + ("generic.polyglot",),
+    "torch-zip": _ARCHIVE + _PICKLE,
+    "keras": _ARCHIVE + ("keras.config",),
+    "npz": _ARCHIVE + ("npy.header",),
+    "zip": _ARCHIVE,
+    "npy": ("npy.header",) + _GENERIC,
+    "onnx": ("onnx.structure", "onnx.external", "onnx.ops") + _GENERIC,
+    "hdf5": ("h5.lambda",) + _GENERIC,
+    "tf-pb": ("tf.ops",) + _GENERIC,
+}
 FAIL_ON = {"unsafe": "UNSAFE", "review": "REVIEW", "incomplete": "INCOMPLETE"}
 KEYS = {"policy", "name", "description", "fail_on", "allowed_formats", "denied_formats", "required_checks",
         "require_full_scan", "allowed_base_models"}
@@ -152,8 +168,8 @@ def evaluate(scan, pol: dict) -> dict:
         for c in pol["required_checks"]:
             ch = r.checks.get(c)
             if ch is None:
-                if r.format in FAMILY.get(c.split(".")[0], ()):
-                    violate(r, "policy.required_check", f"{c} did not run")
+                if c in ALWAYS.get(r.format, ()):
+                    violate(r, "policy.required_check", f"{c} did not run: the scan of this file stopped before it")
             elif ch.status in ("partial", "not_run") or ch.flag in ("partial", "not_run"):
                 violate(r, "policy.required_check", f"{c} did not run completely" + (f": {ch.note}" if ch.note else ""))
         if pol["allowed_base_models"] and r.format == "gguf":

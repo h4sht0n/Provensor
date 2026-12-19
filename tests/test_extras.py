@@ -270,7 +270,7 @@ def test_hidden_content_in_unused_weight_blocks(tmp_path):
     assert res["weight_blocks_scrubbed"] == 4
     raw = open(out, "rb").read()
     assert b"".join(live) in raw and b"MZ" not in raw and scan_file(out, O).verdict == "PASS"
-    assert scan_file(p, Options(deep=False)).checks.get("gguf.weights") is None
+    assert scan_file(p, Options(deep=False)).checks["gguf.weights"].status == "not_run"  # listed as skipped
 
 
 # ---------------------------------------------------------------- strict mode and template comparison
