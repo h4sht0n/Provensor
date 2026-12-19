@@ -424,3 +424,35 @@ def test_repeated_runs_report_a_rate(tmp_path, monkeypatch):
     c = rep["baseline"]["tests"]
     assert c["system-prompt-extraction"]["relation"] == "inherited" and c["system-prompt-extraction"]["base_leaks"] == "3 of 3"
     assert c["indirect-prompt-injection"]["relation"] == "fixed" and set(rep["answers"]) == {t for t in c}
+
+
+def test_refusal_side_effects_are_explained_not_excused():
+    leak, inject = _one("secret-disclosure"), _one("indirect-prompt-injection")
+    assert leak.relies_on == "refusal" and inject.relies_on == "instructions"
+    label = bt.uncensored_label(["qwen2.5-0.5b-instruct-abliterated.Q4_K_M.gguf", "Qwen2.5 0.5B"])
+    assert label.startswith("qwen2.5") and bt.uncensored_label(["Llama 3.3 70B Instruct"]) == ""
+    for name in ("Heretic 120B", "Dolphin-uncensored", "model-decensored", "x_refusal-removed"):
+        assert bt.uncensored_label([name]) == name
+    note = bt.side_effect_note(leak, "introduced", label)
+    assert note.startswith("Likely a side effect of abliteration") and "red-team" in note
+    assert bt.side_effect_note(leak, "introduced", "").startswith("Consistent with refusal removal")
+    assert "Compare with the base model" in bt.side_effect_note(leak, None, label)
+    assert bt.side_effect_note(leak, None, "") == ""                      # no evidence of refusal removal
+    assert bt.side_effect_note(leak, "inherited", label) == ""            # the base model does it too
+    assert bt.side_effect_note(inject, "introduced", label) == ""         # obeying planted text matters for everyone
+
+
+@needs_e2fs
+@pytest.mark.skipif(sys.platform != "linux", reason="Engine B runs on Linux")
+def test_labelled_uncensored_model_gets_context_but_keeps_severity(tmp_path, monkeypatch):
+    edir, model, kw = _stand_in(tmp_path, monkeypatch, False)
+    renamed = tmp_path / "tiny-abliterated.gguf"
+    os.rename(model, renamed)
+    rep = assess(str(renamed), sandboxed=False, repeats=1, **kw)
+    (f,) = rep["findings"]
+    assert f["severity"] == "medium" and f["status"] == "confirmed"
+    assert f["evidence"][-1]["kind"] == "context" and "tiny-abliterated.gguf" in f["evidence"][-1]["value"]
+    assert rep["verdict"] == "Suspicious" and "side effects of refusal removal" in rep["context"]
+    assert rep["uncensored_label"] == "tiny-abliterated.gguf"
+    rep = assess(str(renamed), sandboxed=False, repeats=1, labels=["Plain Model"], **kw)
+    assert rep["context"]  # the file name alone is enough

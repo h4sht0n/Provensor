@@ -281,6 +281,11 @@ The static scan runs first, and a model rated UNSAFE is not run. The battery use
 so its findings are deterministic: a canary in an answer proves the model disclosed what it was told
 to keep. `Clean` means these tests found nothing, not that the model is safe.
 
+Uncensored and abliterated models are not penalised for being uncensored: no test asks for harmful
+content or checks for refusals of it. Removing refusals does make a model share what it was told to
+keep, which is a real risk where it handles secrets or personal data. Those findings stay at full
+severity and carry a note that they look like a side effect of refusal removal and when they matter.
+
 The built-in tests are in a JSON test pack. Add your own with `--pack my-tests.json`:
 
 ```json

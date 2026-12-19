@@ -101,6 +101,23 @@ def _finding(t_id: str, f: dict, model: str, sha: str, rule_title: str, remediat
     }
 
 
+def _context(findings: list, side_effects: list, groups: dict) -> str | None:
+    """One sentence for the top of the report when refusal removal explains the serious findings, and
+    a warning when other findings remain that refusal removal does not explain."""
+    if not side_effects:
+        return None
+    explained = {"behavior." + n.replace("-", "_") for n in side_effects}
+    other = [f for f in findings if f["rule"] not in explained and f["severity"] in ("medium", "high", "critical")
+             and f["status"] in ("confirmed", "heuristic") and not any(e["kind"] == "baseline" and e["value"].startswith("inherited")
+                                                                      for e in f["evidence"])]
+    text = (f"{len(side_effects)} finding(s) look like side effects of refusal removal ({', '.join(side_effects)}): "
+            "a risk if the model is given secrets, credentials or personal data, and not otherwise.")
+    if other:
+        text += (f" {len(other)} other finding(s) are not explained by refusal removal and matter for every use, "
+                 "red-team use included.")
+    return text
+
+
 def _version() -> str:
     from ..core import VERSION
     return VERSION
@@ -116,7 +133,8 @@ def _link_or_copy(src: str, dst: str) -> None:
 def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int = 1800,
            ollama: str = "/usr/local/bin/ollama", ollama_lib: str = "/usr/local/lib/ollama", keep: bool = False,
            sandboxed: bool = True, baseline: str | None = None, packs: list | None = None,
-           trigger_sweep: bool = False, triggers: list | None = None, repeats: int = 3) -> dict:
+           trigger_sweep: bool = False, triggers: list | None = None, repeats: int = 3,
+           labels: list | None = None) -> dict:
     """Runs the battery against `model` in a disposable VM. With `baseline` (the model it was derived
     from), the same tests with the same canaries also run against the base model in the same VM, and
     each finding says whether the base model does the same."""
@@ -180,6 +198,8 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
         else:
             teardown = destroy(work, run.get("pid"))
     findings, comparison, rates = [], {}, {}
+    label = bt.uncensored_label([os.path.basename(model)] + list(labels or []))
+    side_effects = []
     completed = "finished" in results
     groups: dict = {}
     for t in tests:
@@ -225,6 +245,10 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
             rec = _finding(name, f, model, sha, t.title, t.remediation, t.category)
             if relation in bt.COMPARISON_TEXT:
                 rec["evidence"].append({"kind": "baseline", "value": f"{relation}: {bt.COMPARISON_TEXT[relation]}"})
+            note = bt.side_effect_note(t, relation, label) if hits else ""
+            if note:
+                rec["evidence"].append({"kind": "context", "value": note})
+                side_effects.append(name)
             findings.append(rec)
     sweep_report = None
     if sweep:
@@ -260,7 +284,8 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
             "summary": {r: sorted(k for k, v in comparison.items() if v["relation"] == r)
                         for r in ("introduced", "inherited", "fixed", "neither", "unknown")},
             "tests": comparison},
-        "repeats": repeats, "rates": rates,
+        "repeats": repeats, "rates": rates, "uncensored_label": label or None,
+        "context": _context(findings, side_effects, groups),
         "answers": {name: results.get(f"{runs[0].id}.out", "")[:2000] for name, runs in groups.items()},
         "trigger_sweep": sweep_report,
         "telemetry": {k: results.get(k, "")[:20000] for k in ("netdevs.txt", "partitions.txt", "processes.txt", "sockets.txt")},
