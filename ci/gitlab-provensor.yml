@@ -1,0 +1,35 @@
+# GitLab CI template for provensor. Include it and set PROVENSOR_PATHS (and optionally
+# PROVENSOR_POLICY):
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/h4sht0n/modelsentry/main/ci/gitlab-provensor.yml
+#   variables:
+#     PROVENSOR_PATHS: models/
+#     PROVENSOR_POLICY: provensor-policy.yml
+#
+# The job fails when the policy is not met (or, without a policy, when a file is not PASS). The
+# reports are kept as artifacts; the Markdown summary is printed in the job log.
+
+provensor:
+  image: python:3.12-slim
+  stage: test
+  variables:
+    PROVENSOR_PATHS: "."
+    PROVENSOR_POLICY: ""
+    PROVENSOR_FAIL_ON: incomplete
+    PROVENSOR_VERSION: main
+  script:
+    - pip install --quiet "provensor @ git+https://github.com/h4sht0n/modelsentry@${PROVENSOR_VERSION}" pyyaml
+    - |
+      set +e
+      args="--no-progress --no-cache --report-dir provensor-reports --formats html,json,pdf,sarif,md --fail-on $PROVENSOR_FAIL_ON"
+      if [ -n "$PROVENSOR_POLICY" ]; then args="$args --policy $PROVENSOR_POLICY"; fi
+      provensor scan $PROVENSOR_PATHS $args
+      code=$?
+      cat provensor-reports/scan-*.md
+      exit $code
+  artifacts:
+    when: always
+    paths:
+      - provensor-reports/
+    expire_in: 30 days

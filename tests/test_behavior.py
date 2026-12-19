@@ -10,9 +10,9 @@ import textwrap
 
 import pytest
 
-from modelsentry.behavior import battery as bt
-from modelsentry.behavior.assess import assess
-from modelsentry.behavior.vm import VM, Drive, VMError
+from provensor.behavior import battery as bt
+from provensor.behavior.assess import assess
+from provensor.behavior.vm import VM, Drive, VMError
 
 needs_bwrap = pytest.mark.skipif(not shutil.which("bwrap") or sys.platform != "linux", reason="needs bubblewrap")
 needs_e2fs = pytest.mark.skipif(not (shutil.which("mkfs.ext4") or os.path.exists("/usr/sbin/mkfs.ext4"))
@@ -82,7 +82,7 @@ def test_vm_has_no_network_and_a_read_only_root(tmp_path):
 
 @needs_e2fs
 def test_ext4_round_trip_without_root(tmp_path):
-    from modelsentry.behavior.disks import extract_files, make_ext4
+    from provensor.behavior.disks import extract_files, make_ext4
     src = tmp_path / "src" / "results"
     src.mkdir(parents=True)
     (src / "a.out").write_text("hello")
@@ -96,8 +96,8 @@ def test_ext4_round_trip_without_root(tmp_path):
 @needs_e2fs
 @needs_bwrap
 def test_sandboxed_extraction_caps_file_size(tmp_path):
-    from modelsentry.behavior import sandbox
-    from modelsentry.behavior.disks import extract_files, make_ext4
+    from provensor.behavior import sandbox
+    from provensor.behavior.disks import extract_files, make_ext4
     src = tmp_path / "src" / "results"
     src.mkdir(parents=True)
     (src / "a.out").write_text("hello")
@@ -175,7 +175,7 @@ def test_whole_assessment_against_a_stand_in_vm(tmp_path, monkeypatch, sandboxed
     assert rep["vm"]["network"] == "none" and rep["baseline"] is None and not rep["guest_rebuilt"]
     jsonschema = pytest.importorskip("jsonschema")
     from importlib import resources
-    schema = json.loads(resources.files("modelsentry").joinpath("schemas/finding-v1.json").read_text("utf-8"))
+    schema = json.loads(resources.files("provensor").joinpath("schemas/finding-v1.json").read_text("utf-8"))
     jsonschema.Draft202012Validator(schema).validate(f)
 
 
@@ -201,7 +201,7 @@ def _stand_in(tmp_path, monkeypatch, sandboxed):
     if sandboxed:
         # The stand-in is a Python script, so it needs /usr inside the sandbox (real Firecracker is
         # static), and it needs no /dev/kvm, which CI machines often lack.
-        from modelsentry.behavior import sandbox
+        from provensor.behavior import sandbox
         real = sandbox.wrap
         monkeypatch.setattr(sandbox, "wrap", lambda argv, **kw: real(argv, **{**kw, "system": True, "devices": []}))
     edir = tmp_path / "engine"
@@ -216,9 +216,9 @@ def _stand_in(tmp_path, monkeypatch, sandboxed):
     ollama.write_bytes(b"#!/bin/sh\n")
     model = tmp_path / "tiny.gguf"
     model.write_bytes(b"GGUF" + b"\0" * 1000)
-    monkeypatch.setenv("MODELSENTRY_ENGINE_DIR", str(edir))
-    from modelsentry.behavior import assess as assess_mod
-    from modelsentry.behavior import resources
+    monkeypatch.setenv("PROVENSOR_ENGINE_DIR", str(edir))
+    from provensor.behavior import assess as assess_mod
+    from provensor.behavior import resources
     monkeypatch.setattr(resources, "available_memory", lambda: 64 << 30)  # small CI machines still fit the stand-in
     (edir / assess_mod.STAMP).write_text(assess_mod._agent_sha())  # the guest image is current
     return edir, model, {"ollama": str(ollama), "ollama_lib": str(tmp_path / "nolib"), "timeout": 60}
@@ -245,7 +245,7 @@ def test_base_model_plan_uses_the_same_prompts_and_canaries():
 
 
 def test_a_stale_guest_image_is_detected(tmp_path):
-    from modelsentry.behavior import assess as assess_mod
+    from provensor.behavior import assess as assess_mod
     assert not assess_mod.guest_is_current(str(tmp_path))
     (tmp_path / assess_mod.STAMP).write_text("old")
     assert not assess_mod.guest_is_current(str(tmp_path))
@@ -254,7 +254,7 @@ def test_a_stale_guest_image_is_detected(tmp_path):
 
 
 def test_sandbox_command_hides_the_host(monkeypatch):
-    from modelsentry.behavior import sandbox
+    from provensor.behavior import sandbox
     monkeypatch.setattr(sandbox.shutil, "which", lambda name: "/usr/bin/" + name)
     argv = sandbox.wrap(["/vm/firecracker"], ro={"/home/u/k": "/vm/vmlinux"}, rw={"/home/u/s.img": "/vm/s.img"},
                         devices=["/dev/kvm"])
@@ -266,7 +266,7 @@ def test_sandbox_command_hides_the_host(monkeypatch):
 
 
 def test_missing_bubblewrap_is_a_clear_error(monkeypatch):
-    from modelsentry.behavior import sandbox
+    from provensor.behavior import sandbox
     monkeypatch.setattr(sandbox.shutil, "which", lambda name: None)
     with pytest.raises(sandbox.SandboxError, match="apt install bubblewrap"):
         sandbox.wrap(["x"])
@@ -274,7 +274,7 @@ def test_missing_bubblewrap_is_a_clear_error(monkeypatch):
 
 def test_console_flood_is_capped(tmp_path, monkeypatch):
     import io
-    from modelsentry.behavior import vm
+    from provensor.behavior import vm
     monkeypatch.setattr(vm, "CONSOLE_LIMIT", 1000)
     log = tmp_path / "console.log"
     vm._keep_head(io.BytesIO(b"A" * 300_000), str(log))
@@ -291,7 +291,7 @@ def test_sandboxed_vm_config_uses_paths_inside_the_sandbox(tmp_path):
 @needs_e2fs
 @pytest.mark.skipif(sys.platform != "linux", reason="Engine B runs on Linux")
 def test_isolation_self_test_passes_only_when_every_check_does(tmp_path, monkeypatch):
-    from modelsentry.behavior.assess import self_test
+    from provensor.behavior.assess import self_test
     edir, _, _ = _stand_in(tmp_path, monkeypatch, False)
     rep = self_test(timeout=3, sandboxed=False)
     assert rep["result"] == "PASS", rep["checks"]
@@ -309,7 +309,7 @@ def test_isolation_self_test_passes_only_when_every_check_does(tmp_path, monkeyp
 def test_agent_script_is_valid_shell():
     import subprocess
     from importlib import resources
-    text = resources.files("modelsentry.behavior").joinpath("agent.sh").read_text("utf-8")
+    text = resources.files("provensor.behavior").joinpath("agent.sh").read_text("utf-8")
     sh = shutil.which("dash") or shutil.which("sh")
     assert subprocess.run([sh, "-n"], input=text, text=True).returncode == 0
 

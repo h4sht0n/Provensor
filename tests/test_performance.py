@@ -7,9 +7,9 @@ import time
 
 import pytest
 
-from modelsentry import Options, core, scan_paths
-from modelsentry import _fixtures as fx
-from modelsentry.static import cache
+from provensor import Options, core, scan_paths
+from provensor import _fixtures as fx
+from provensor.static import cache
 
 
 def _payload():
@@ -77,7 +77,7 @@ def test_new_code_and_fresh_files_are_not_cached(tmp_path, monkeypatch):
 
 
 def test_cache_clear_command(tmp_path, monkeypatch, capsys):
-    from modelsentry.cli import main
+    from provensor.cli import main
     path = fx.build_gguf(tmp_path / "m.gguf")
     time.sleep(cache.SETTLE + 0.1)  # the worker process is a fresh interpreter: let the file settle for real
     assert main(["scan", path, "--no-report", "--no-progress"]) == 0  # in an isolated worker process

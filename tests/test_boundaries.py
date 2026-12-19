@@ -6,12 +6,12 @@ import pathlib
 
 import pytest
 
-PKG = pathlib.Path(__file__).resolve().parents[1] / "src" / "modelsentry"
+PKG = pathlib.Path(__file__).resolve().parents[1] / "src" / "provensor"
 
 # Modules and calls that deserialise or execute model content. Engine A may not use any of them.
 FORBIDDEN_MODULES = {"torch", "tensorflow", "keras", "tf_keras", "onnxruntime", "h5py", "joblib", "dill",
                      "cloudpickle", "transformers", "safetensors", "llama_cpp", "subprocess", "ctypes",
-                     "modelsentry.behavior", "marshal", "shelve"}
+                     "provensor.behavior", "marshal", "shelve"}
 FORBIDDEN_CALLS = {("pickle", "load"), ("pickle", "loads"), ("pickle", "Unpickler"), ("yaml", "load"),
                    ("yaml", "unsafe_load"), ("numpy", "load"), ("np", "load"), ("builtins", "eval"),
                    ("builtins", "exec"), ("os", "system"), ("os", "popen")}
@@ -65,7 +65,7 @@ def test_static_engine_calls_no_deserialiser_or_exec(path):
 
 @pytest.mark.parametrize("path", BEHAVIOR, ids=lambda p: p.name)
 def test_behavior_engine_does_not_import_the_static_engine(path):
-    bad = [m for m in _imports(path) if _hits(m, {"modelsentry.static"})]
+    bad = [m for m in _imports(path) if _hits(m, {"provensor.static"})]
     assert not bad, f"{path.name} imports {bad}"
 
 
@@ -80,7 +80,7 @@ def test_the_rules_catch_a_violation(tmp_path):
 
 
 def test_old_import_paths_still_work():
-    from modelsentry import engine, fmt_pickle
-    from modelsentry.static import engine as new_engine
-    from modelsentry.static import fmt_pickle as new_fmt_pickle
+    from provensor import engine, fmt_pickle
+    from provensor.static import engine as new_engine
+    from provensor.static import fmt_pickle as new_fmt_pickle
     assert engine is new_engine and fmt_pickle is new_fmt_pickle

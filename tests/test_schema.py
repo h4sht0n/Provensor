@@ -6,13 +6,13 @@ from importlib import resources
 
 import pytest
 
-from modelsentry import Options, scan_paths
-from modelsentry import _fixtures as fx
-from modelsentry.report import render_sarif, to_dict
-from modelsentry.schema import finding_id, status
+from provensor import Options, scan_paths
+from provensor import _fixtures as fx
+from provensor.report import render_sarif, to_dict
+from provensor.schema import finding_id, status
 
 jsonschema = pytest.importorskip("jsonschema")
-SCHEMA = json.loads(resources.files("modelsentry").joinpath("schemas/finding-v1.json").read_text("utf-8"))
+SCHEMA = json.loads(resources.files("provensor").joinpath("schemas/finding-v1.json").read_text("utf-8"))
 
 
 def _scan(tmp_path):
@@ -61,5 +61,5 @@ def test_sarif_carries_stable_fingerprints(tmp_path):
     scan = _scan(tmp_path)
     ids = {f["id"] for f in to_dict(scan)["findings"]}
     results = render_sarif(scan)["runs"][0]["results"]
-    assert {r["partialFingerprints"]["modelsentryFindingId/v1"] for r in results} == ids
+    assert {r["partialFingerprints"]["provensorFindingId/v1"] for r in results} == ids
     assert all(r["properties"]["status"] in ("confirmed", "suspected", "heuristic", "informational") for r in results)

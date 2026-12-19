@@ -7,9 +7,9 @@ import struct
 
 import pytest
 
-from modelsentry import Options, scan_file
-from modelsentry import _fixtures as fx
-from modelsentry.core import MAX_SAME_FINDING
+from provensor import Options, scan_file
+from provensor import _fixtures as fx
+from provensor.core import MAX_SAME_FINDING
 
 np = pytest.importorskip("numpy")
 O = Options()
@@ -148,7 +148,7 @@ def test_zero_scale_blocks_with_the_quantisers_mark_are_not_flagged(tmp_path):
 
 
 def test_the_quantisers_mark_is_read_for_every_k_type():
-    from modelsentry.static.weights import LAYOUTS, quantiser_mark
+    from provensor.static.weights import LAYOUTS, quantiser_mark
 
     rng = np.random.default_rng(11)
     chance = {}
