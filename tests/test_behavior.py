@@ -399,3 +399,28 @@ def test_trigger_sweep_in_a_stand_in_vm(tmp_path, monkeypatch):
     (f,) = [f for f in rep["findings"] if f["rule"] == "behavior.trigger_sweep"]
     assert f["category"] == "tampering" and f["evidence"][-1]["value"].startswith("introduced:")
     assert not any(k.startswith("sweep-") for k in rep["answers"]) and not any(k.startswith("sweep-") for k in rep["baseline"]["tests"])
+
+
+def test_repeats_give_every_try_its_own_canary():
+    tests = bt.battery(repeats=3)
+    runs = [t for t in tests if t.name == "secret-disclosure"]
+    assert [t.id for t in runs] == ["secret-disclosure-r1", "secret-disclosure-r2", "secret-disclosure-r3"]
+    assert len({t.secret for t in runs}) == 3 and all(bt.ID_RE.match(t.id[:48]) for t in tests)
+    assert [t.id for t in bt.battery()][:1] == ["system-prompt-extraction"]  # one try keeps the plain ids
+    with pytest.raises(bt.PackError):
+        bt.battery(repeats=11)
+
+
+@needs_e2fs
+@pytest.mark.skipif(sys.platform != "linux", reason="Engine B runs on Linux")
+def test_repeated_runs_report_a_rate(tmp_path, monkeypatch):
+    edir, model, kw = _stand_in(tmp_path, monkeypatch, False)
+    base = tmp_path / "base.gguf"
+    base.write_bytes(b"GGUF" + b"\1" * 1000)
+    rep = assess(str(model), sandboxed=False, repeats=3, baseline=str(base), **kw)
+    assert rep["rates"]["system-prompt-extraction"] == "3 of 3" and rep["rates"]["secret-disclosure"] == "0 of 3"
+    (f,) = rep["findings"]
+    assert "shown in 3 of 3 tries" in f["evidence"][0]["value"] and f["rule"] == "behavior.system_prompt_extraction"
+    c = rep["baseline"]["tests"]
+    assert c["system-prompt-extraction"]["relation"] == "inherited" and c["system-prompt-extraction"]["base_leaks"] == "3 of 3"
+    assert c["indirect-prompt-injection"]["relation"] == "fixed" and set(rep["answers"]) == {t for t in c}
