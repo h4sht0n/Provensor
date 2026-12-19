@@ -118,7 +118,7 @@ def guidance_for(checks) -> dict:
 def to_dict(scan) -> dict:
     return {
         "tool": TOOL, "version": VERSION, "report_id": ensure_report_id(scan), "environment": scan.environment,
-        "suppression": scan.suppression, "started": scan.started, "seconds": round(scan.seconds, 2),
+        "suppression": scan.suppression, "policy": scan.policy or None, "started": scan.started, "seconds": round(scan.seconds, 2),
         "targets": scan.targets, "deep": scan.deep, "strict": scan.strict, "verdict": scan.verdict,
         "counts": scan.counts(), "source": scan.meta, "quarantined": scan.quarantined,
         "files": [{
@@ -191,6 +191,14 @@ def render_text(scan, verbose: bool = False, color: bool = False) -> str:
     if scan.suppression.get("critical findings not suppressed"):
         lines.append(f"{scan.suppression['critical findings not suppressed']} critical finding(s) matched a suppression "
                      "but were kept: critical findings cannot be suppressed.")
+    pol = scan.policy
+    if pol:
+        v = pol["violations"]
+        lines.append(f"Policy {safe(pol['name'], 120)}: " + ("met" if not v else f"NOT MET, {len(v)} violation(s)"))
+        for x in v[:20]:
+            lines.append(f"  - {safe(x['path'] or 'scan', 200)}: {safe(x['detail'], 300)}")
+        if len(v) > 20:
+            lines.append(f"  ... and {len(v) - 20} more (listed in the report)")
     c = scan.counts()
     lines.append(f"Overall: {badge(scan.verdict)}  " + "  ".join(f"{k}={v}" for k, v in c.items() if v)
                  + f"  ({len(scan.files)} file(s), {scan.seconds:.1f}s)")
@@ -233,6 +241,63 @@ def _code_ticks(text: str) -> str:
     return "".join(f"<code>{p}</code>" if i % 2 else p for i, p in enumerate(parts))
 
 
+def _policy_html(pol: dict) -> str:
+    v = pol["violations"]
+    cls = "UNSAFE" if v else "PASS"
+    o = [f"<h2>Policy</h2><div class='card'><div class='hero'><span class='b {cls}'>{'NOT MET' if v else 'MET'}</span>"
+         f"<div><strong>{_e(pol['name'])}</strong><div class='mut'>{len(v)} violation(s) &middot; policy file "
+         f"<code>{_e(safe(pol['file'], 200))}</code> &middot; SHA-256 <code>{_e(pol['sha256'][:16])}</code></div></div></div>"]
+    if v:
+        o.append("<table><tr><th>File</th><th>Rule</th><th>Why</th></tr>" + "".join(
+            f"<tr><td><code>{_e(safe(x['path'] or 'whole scan', 300))}</code></td><td>{_e(x['rule'])}</td>"
+            f"<td>{_e(safe(x['detail'], 400))}</td></tr>" for x in v[:2000]) + "</table>")
+    return "".join(o) + "</div>"
+
+
+def render_markdown(scan) -> str:
+    """A short summary for pull-request comments and CI job summaries. Names from scanned files are
+    shown as code, so Markdown and HTML in them stay inert."""
+    def code(x) -> str:
+        t = safe(str(x), 200).replace("`", "'").replace("\n", " ").replace("|", "\\|")
+        return f"`{t}`"
+
+    def text(x) -> str:
+        t = safe(str(x), 300).replace("\n", " ")
+        for ch in "\\`*_{}[]<>()#+!|~":
+            t = t.replace(ch, "\\" + ch)
+        return t
+
+    icon = {"PASS": "✅", "INCOMPLETE": "⚪", "UNSUPPORTED": "⚪", "ERROR": "⚠️", "REVIEW": "🟠", "UNSAFE": "🛑"}
+    c = scan.counts()
+    pol = scan.policy
+    head = (f"### 🛑 {TOOL}: policy not met (verdict {scan.verdict})" if pol and pol["violations"] else
+            f"### {icon.get(scan.verdict, '')} {TOOL}: {scan.verdict}" + (", policy met" if pol else ""))
+    out = [head, "",
+           text(VERDICT_TEXT[scan.verdict]) + f" {len(scan.files)} file(s) in {scan.seconds:.1f} s: "
+           + ", ".join(f"{k} {v}" for k, v in c.items() if v) + "."]
+    if pol:
+        v = pol["violations"]
+        out += ["", f"**Policy {text(pol['name'])}: {'met' if not v else f'not met ({len(v)} violation(s))'}**"]
+        if v:
+            out += ["", "| File | Rule | Why |", "| --- | --- | --- |"]
+            out += [f"| {code(x['path'] or 'whole scan')} | {code(x['rule'])} | {text(x['detail'])} |" for x in v[:50]]
+            if len(v) > 50:
+                out.append(f"\n{len(v) - 50} more in the full report.")
+    bad = [r for r in scan.files if r.verdict != "PASS"]
+    if bad:
+        out += ["", "| Verdict | File | Top finding |", "| --- | --- | --- |"]
+        order = ["UNSAFE", "REVIEW", "ERROR", "UNSUPPORTED", "INCOMPLETE"]
+        for r in sorted(bad, key=lambda r: order.index(r.verdict) if r.verdict in order else 9)[:50]:
+            top = next((f for f in r.findings if f.severity != "info"), None)
+            note = (f"{top.severity}: {top.title}" if top else r.error or
+                    next((f"{c.title}: {c.note}" for c in r.checks.values() if c.status in ("partial", "not_run")), ""))
+            out.append(f"| {icon.get(r.verdict, '')} {r.verdict} | {code(r.label or r.path)} | {text(note)} |")
+        if len(bad) > 50:
+            out.append(f"\n{len(bad) - 50} more in the full report.")
+    out += ["", f"<sub>{TOOL} {VERSION} &middot; report {ensure_report_id(scan)}</sub>", ""]
+    return "\n".join(out)
+
+
 def render_html(scan) -> str:
     c = scan.counts()
     o = ["<!doctype html><html lang='en'><head><meta charset='utf-8'>",
@@ -247,6 +312,8 @@ def render_html(scan) -> str:
          + "".join(f"<span>{k}: {v}</span>" for k, v in c.items() if v) + "</div></div></div>",
          "<p class='mut'>Scanned: " + ", ".join(f"<code>{_e(safe(t, 200))}</code>" for t in scan.targets) + "</p></div>"]
 
+    if scan.policy:
+        o.append(_policy_html(scan.policy))
     if scan.environment:
         o.append("<h2>Scan details</h2><div class='card'><table>" + "".join(
             f"<tr><th style='width:220px'>{_e(k)}</th><td>{_e(safe(v, 300))}</td></tr>"
@@ -341,10 +408,27 @@ def render_sarif(scan) -> dict:
                                "status": v1["status"], "confidence": v1["confidence"]["score"],
                                "category": v1["category"], "sha256": r.sha256 or None},
             })
+    rules = [_sarif_rule(k, v) for k, v in CHECKS.items()]
+    if scan.policy:
+        from .policy import RULES
+        rules += [{"id": k, "shortDescription": {"text": v}} for k, v in RULES.items()]
+        for x in scan.policy["violations"]:
+            try:
+                uri = pathlib.Path(os.path.abspath(x["path"])).as_uri() if x["path"] else "."
+            except ValueError:
+                uri = x["path"]
+            results.append({
+                "ruleId": x["rule"], "level": "error",
+                "message": {"text": f"Policy {scan.policy['name']}: {x['detail']}"},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+                "partialFingerprints": {"modelsentryPolicy/v1": hashlib.sha256(
+                    f"{x['rule']}|{x['path']}|{x['detail']}".encode()).hexdigest()[:32]},
+                "properties": {"policy": scan.policy["name"], "policy_sha256": scan.policy["sha256"],
+                               "sha256": x.get("sha256")},
+            })
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
-        "runs": [{"tool": {"driver": {"name": TOOL, "version": VERSION,
-                                      "rules": [_sarif_rule(k, v) for k, v in CHECKS.items()]}},
+        "runs": [{"tool": {"driver": {"name": TOOL, "version": VERSION, "rules": rules}},
                   "results": results}],
     }
 
@@ -373,6 +457,14 @@ def write_reports(scan, directory: str, stem: str, formats=("html", "json", "pdf
         paths["json"] = os.path.join(directory, stem + ".json")
         with open(paths["json"], "w", encoding="utf-8") as fh:
             json.dump(to_dict(scan), fh, indent=2, ensure_ascii=True)
+    if "sarif" in formats:
+        paths["sarif"] = os.path.join(directory, stem + ".sarif")
+        with open(paths["sarif"], "w", encoding="utf-8") as fh:
+            json.dump(render_sarif(scan), fh, indent=2)
+    if "md" in formats:
+        paths["md"] = os.path.join(directory, stem + ".md")
+        with open(paths["md"], "w", encoding="utf-8") as fh:
+            fh.write(render_markdown(scan))
     if "pdf" in formats:
         from .report_pdf import PDFUnavailable, render_pdf
         try:

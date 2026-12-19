@@ -1,0 +1,74 @@
+name: modelsentry model scan
+description: >-
+  Scan AI model files for embedded code, poisoned chat templates and tampering, judge them against a
+  policy, and show the results in GitHub code scanning and the job summary. Never loads or runs a model.
+branding:
+  icon: shield
+  color: blue
+inputs:
+  paths:
+    description: Files or folders to scan, separated by spaces.
+    required: true
+  policy:
+    description: Policy file (YAML or JSON). When set, the policy decides whether the job fails.
+    required: false
+    default: ""
+  fail-on:
+    description: Without a policy, the lowest verdict that fails the job (unsafe, review or incomplete).
+    required: false
+    default: incomplete
+  upload-sarif:
+    description: Upload the results to GitHub code scanning (needs the security-events write permission).
+    required: false
+    default: "true"
+  python-version:
+    description: Python version to run the scanner with.
+    required: false
+    default: "3.12"
+outputs:
+  verdict:
+    description: Overall verdict (PASS, INCOMPLETE, UNSUPPORTED, ERROR, REVIEW or UNSAFE).
+    value: ${{ steps.scan.outputs.verdict }}
+  report-dir:
+    description: Folder with the HTML, JSON, PDF, SARIF and Markdown reports.
+    value: ${{ steps.scan.outputs.report-dir }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Install modelsentry
+      shell: bash
+      run: python -m pip install --quiet "${GITHUB_ACTION_PATH}" pyyaml
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        MS_PATHS: ${{ inputs.paths }}
+        MS_POLICY: ${{ inputs.policy }}
+        MS_FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        out="${RUNNER_TEMP}/modelsentry-reports"
+        args=(--no-progress --no-cache --report-dir "$out" --formats html,json,pdf,sarif,md --fail-on "$MS_FAIL_ON")
+        if [ -n "$MS_POLICY" ]; then args+=(--policy "$MS_POLICY"); fi
+        read -r -a paths <<< "$MS_PATHS"
+        set +e
+        modelsentry scan "${paths[@]}" "${args[@]}"
+        code=$?
+        set -e
+        cat "$out"/scan-*.md >> "$GITHUB_STEP_SUMMARY" || true
+        cp "$out"/scan-*.sarif "${RUNNER_TEMP}/modelsentry.sarif" 2>/dev/null || true
+        verdict=$(python -c 'import json,glob,sys; print(json.load(open(sorted(glob.glob(sys.argv[1] + "/scan-*.json"))[-1]))["verdict"])' "$out" 2>/dev/null || echo ERROR)
+        echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+        echo "report-dir=$out" >> "$GITHUB_OUTPUT"
+        echo "$code" > "${RUNNER_TEMP}/modelsentry.exit"
+    - name: Upload to code scanning
+      if: ${{ always() && inputs.upload-sarif == 'true' && hashFiles(format('{0}/modelsentry.sarif', runner.temp)) != '' }}
+      uses: github/codeql-action/upload-sarif@v4
+      with:
+        sarif_file: ${{ runner.temp }}/modelsentry.sarif
+        category: modelsentry
+    - name: Result
+      shell: bash
+      run: exit "$(cat "${RUNNER_TEMP}/modelsentry.exit")"

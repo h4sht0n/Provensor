@@ -1,0 +1,24 @@
+# modelsentry policy, version 1. Every rule except `policy` is optional.
+policy: 1
+name: Production models
+description: Models approved for customer-facing deployments.
+
+# The lowest file verdict that breaks the policy: unsafe, review or incomplete.
+fail_on: review
+
+# Model and archive formats that may be used. Configuration, template and documentation files are
+# covered by the verdict rule instead.
+allowed_formats: [gguf, safetensors, onnx]
+denied_formats: [pickle, torch-zip]
+
+# Checks that must run completely on every file they apply to.
+required_checks: [generic.embedded_exec, gguf.weights, template.parse]
+
+# Fail a scan that skipped the full-file pass (--no-deep).
+require_full_scan: true
+
+# GGUF models must declare a base model (general.base_model.*) that matches one of these.
+# Wildcards are allowed; matching ignores case.
+allowed_base_models:
+  - "Qwen/*"
+  - "meta-llama/Llama-3.1-8B-Instruct"

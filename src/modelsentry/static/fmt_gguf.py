@@ -25,6 +25,24 @@ TPL = "tokenizer.chat_template"
 MAX_TEMPLATES = 32
 
 
+def base_models(g) -> list:
+    """The models this one declares it was derived from (general.base_model.N.*): the Hugging Face
+    repository ("Qwen/Qwen2.5-7B-Instruct") when its URL names one, else "organization/name" or the URL."""
+    out = []
+    count = g.first("general.base_model.count")
+    for i in range(min(count, 16) if isinstance(count, int) and count > 0 else 0):
+        org, name, url = (g.first(f"general.base_model.{i}.{k}") for k in ("organization", "name", "repo_url"))
+        org, name, url = (v.strip() if isinstance(v, str) else "" for v in (org, name, url))
+        m = re.fullmatch(r"https?://(?:www\.)?huggingface\.co/([\w.-]+/[\w.-]+)/?", url)
+        if m:
+            out.append(m.group(1))
+        elif name:
+            out.append(f"{org}/{name}" if org and "/" not in name else name)
+        elif url:
+            out.append(url)
+    return out
+
+
 class GGUFError(ValueError):
     pass
 
@@ -205,6 +223,9 @@ def scan_gguf(rep, f, size, path, opts) -> None:
     for key, label in (("general.finetune", "finetune"), ("general.basename", "basename")):
         if isinstance(g.first(key), str) and g.first(key).strip():
             rep.info[label] = safe(g.first(key), 100)
+    bases = base_models(g)
+    if bases:
+        rep.info["base models"] = safe(", ".join(bases), 400)
 
     # Metadata
     seen: dict = {}
