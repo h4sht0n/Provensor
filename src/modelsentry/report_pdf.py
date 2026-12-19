@@ -342,6 +342,24 @@ def _summary(scan, st, width) -> list:
     return out
 
 
+def _policy(scan, st, width) -> list:
+    pol = scan.policy
+    if not pol:
+        return []
+    v = pol["violations"]
+    out = _section("Policy", st, width)
+    out.append(Table([[_pill("NOT MET" if v else "MET", VERDICT_COL["UNSAFE" if v else "PASS"], st, 0.9 * inch),
+                       Paragraph(f"<b>{_t(pol['name'])}</b>: {len(v)} violation(s). Policy file {_t(pol['file'])}, "
+                                 f"SHA-256 {_t(pol['sha256'][:16])}.", st["body"])]],
+                     colWidths=[1.05 * inch, width - 1.05 * inch]))
+    if v:
+        rows = [[Paragraph("FILE", st["head"]), Paragraph("RULE", st["head"]), Paragraph("WHY", st["head"])]]
+        rows += [[Paragraph(_t(x["path"] or "whole scan", "mono", 300), st["mono"]), Paragraph(_t(x["rule"]), st["cell"]),
+                  Paragraph(_t(x["detail"], limit=400), st["cell"])] for x in v[:MAX_SUMMARY_ROWS]]
+        out += [Spacer(1, 6), _grid(rows, [2.6 * inch, 1.25 * inch, width - 3.85 * inch])]
+    return out
+
+
 def _actions(scan, st, width) -> list:
     out = _section("Recommended actions", st, width)
     todo = [(r, file_actions(r)) for r in scan.files if r.verdict != "PASS"]
@@ -571,6 +589,7 @@ def render_pdf(scan, path: str, paper: str = "letter") -> str:
                           PageTemplate("body", [frame])])
     story = [NextPageTemplate("body")]
     story += _summary(scan, st, width)
+    story += _policy(scan, st, width)
     story += _actions(scan, st, width)
     story += _findings_table(scan, st, width)
     story += _file_details(scan, st, width)

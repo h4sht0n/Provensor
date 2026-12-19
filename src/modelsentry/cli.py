@@ -12,7 +12,7 @@ import sys
 from .core import CHECKS, TOOL, VERSION, fmt_size, safe
 from .static.engine import Options, detect, scan_installed, scan_paths
 from .progress import Display, NullSink
-from .report import render_html, render_sarif, render_text, to_dict, write_reports
+from .report import render_html, render_markdown, render_sarif, render_text, to_dict, write_reports
 
 
 def _exit_code(verdict: str, fail_on: str) -> int:
@@ -35,8 +35,23 @@ def _token(args):
     return tok
 
 
+def _policy(args):
+    """The policy named with --policy, loaded before anything is scanned so a bad file fails fast."""
+    if not getattr(args, "policy", None):
+        return None
+    if getattr(args, "_policy", None) is None:
+        from .policy import PolicyError, load
+        try:
+            args._policy = load(args.policy)
+        except PolicyError as exc:
+            print(f"Policy file: {safe(exc, 300)}", file=sys.stderr)
+            raise SystemExit(1)
+    return args._policy
+
+
 def _options(args) -> Options:
     """Scan options, including the original model's chat template when one was named."""
+    _policy(args)
     opts = Options(deep=not args.no_deep, strict=args.strict, isolate=not getattr(args, "no_isolation", False),
                    file_timeout=float(getattr(args, "file_timeout", 300)),
                    max_memory=int(float(getattr(args, "max_memory_gb", 4)) * (1 << 30)),
@@ -92,6 +107,10 @@ def _finish(scan, args) -> int:
         if scan.suppression.get("expired rules"):
             print(f"Note: {scan.suppression['expired rules']} suppression(s) have expired and were not applied.",
                   file=sys.stderr)
+    pol = _policy(args)
+    if pol:
+        from .policy import evaluate
+        scan.policy = evaluate(scan, pol)
     if args.quarantine:
         _quarantine(scan, args)
     staging = getattr(scan, "staging", None)
@@ -110,7 +129,8 @@ def _finish(scan, args) -> int:
             if k.startswith("error:"):
                 print(f"The {k[6:].upper()} report was not written: {err}", file=sys.stderr)
     for path, render in ((args.html, render_html), (args.json, lambda s: json.dumps(to_dict(s), indent=2)),
-                         (args.sarif, lambda s: json.dumps(render_sarif(s), indent=2))):
+                         (args.sarif, lambda s: json.dumps(render_sarif(s), indent=2)),
+                         (getattr(args, "markdown", None), render_markdown)):
         if path:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(render(scan))
@@ -120,6 +140,8 @@ def _finish(scan, args) -> int:
             render_pdf(scan, args.pdf, args.paper)
         except PDFUnavailable as exc:
             print(f"The PDF report was not written: {exc}", file=sys.stderr)
+    if scan.policy:  # the policy decides: 0 when it is met, 2 when any file breaks it
+        return 2 if scan.policy["violations"] else 0
     return _exit_code(scan.verdict, args.fail_on)
 
 
@@ -149,7 +171,7 @@ def _cmd_remote(args) -> int:
         hub = Hub(base=os.environ.get("MODELSENTRY_HUB", "https://huggingface.co"), token=_token(args))
         scan = scan_remote(repo, rev or "main", _options(args), hub, patterns=args.file or (), download=args.download,
                            accept=args.accept, base=args.base, budget=args.max_fetch_mb << 20,
-                           keep_rejected=args.quarantine, sink=_sink(args, "Remote  "))
+                           keep_rejected=args.quarantine, sink=_sink(args, "Remote  "), policy=_policy(args))
     except HubError as exc:
         print(f"Remote scan failed: {safe(exc, 300)}", file=sys.stderr)
         return 1
@@ -282,9 +304,14 @@ def _common(p, base: bool = True) -> None:
     p.add_argument("--html", help="Also write the HTML report to this file.")
     p.add_argument("--json", help="Also write the JSON report to this file.")
     p.add_argument("--sarif", help="Also write a SARIF 2.1.0 report (for code-scanning dashboards).")
+    p.add_argument("--markdown", metavar="FILE", help="Also write a short Markdown summary (for pull-request comments "
+                                                      "and CI job summaries).")
+    p.add_argument("--policy", metavar="FILE",
+                   help="Judge the scan against this policy file (YAML or JSON; see README). The policy decides the "
+                        "exit code: 0 when every file meets it, 2 when any file breaks a rule.")
     p.add_argument("--pdf", help="Also write the PDF report to this file.")
     p.add_argument("--formats", default="html,json,pdf",
-                   help="Report formats written to --report-dir (default: html,json,pdf).")
+                   help="Report formats written to --report-dir: html, json, pdf, sarif, md (default: html,json,pdf).")
     p.add_argument("--paper", choices=("letter", "a4"), default="letter", help="PDF page size (default: letter).")
     p.add_argument("-v", "--verbose", action="store_true", help="Print every check and the evidence for each finding.")
     p.add_argument("--no-color", action="store_true")

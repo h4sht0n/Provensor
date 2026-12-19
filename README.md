@@ -59,6 +59,7 @@ Files     3 of 9 done, 4 in progress, 2 remaining   |   UNSAFE 1  PASS 2
 - [Reports](#reports)
 - [Suppressing reviewed findings](#suppressing-reviewed-findings)
 - [Performance](#performance)
+- [Policies](#policies)
 - [Use in CI](#use-in-ci)
 - [Use from Python](#use-from-python)
 - [Limits](#limits)
@@ -566,28 +567,83 @@ folder (`~/.cache/modelsentry/scan-results`; `MODELSENTRY_CACHE_DIR` moves it).
 - Press Ctrl+C to stop a scan at any time. Nothing is written or quarantined when a scan is
   interrupted.
 
+## Policies
+
+A policy file states an organisation's rules once, in YAML or JSON, and every scan can be judged
+against it with `--policy FILE`. The policy then decides the exit code: 0 when every file meets it,
+2 when any file breaks a rule, 1 when the policy file itself is invalid (checked before anything is
+scanned). [`ci/policy-example.yml`](ci/policy-example.yml) is a complete example:
+
+```yaml
+policy: 1
+name: Production models
+fail_on: review                       # unsafe | review | incomplete
+allowed_formats: [gguf, safetensors, onnx]
+denied_formats: [pickle, torch-zip]
+required_checks: [generic.embedded_exec, gguf.weights, template.parse]
+require_full_scan: true
+allowed_base_models: ["Qwen/*", "meta-llama/Llama-3.1-8B-Instruct"]
+```
+
+| Rule | A file breaks it when |
+| --- | --- |
+| `fail_on` | its verdict is at this level or worse (an `ERROR` always breaks it) |
+| `allowed_formats`, `denied_formats` | it is a model or archive file of a format not allowed, or denied |
+| `required_checks` | one of these checks did not run completely on it (see `modelsentry checks`) |
+| `require_full_scan` | the scan ran with `--no-deep` |
+| `allowed_base_models` | it is a GGUF model whose declared base model (`general.base_model.*`) is not on the list, or that declares none. Wildcards work; case is ignored. |
+
+Every report shows the result: the terminal and HTML list each violation with its file and reason,
+the PDF has a Policy section, the JSON report a `policy` object, and SARIF one error per violation
+(rule ids `policy.verdict`, `policy.format`, `policy.required_check`, `policy.full_scan`,
+`policy.base_model`), so code scanning marks the offending file. The policy file's SHA-256 is
+recorded, so a result names the exact rules it was judged by. With `remote --download`, files are
+released only when the policy is met. YAML policies need PyYAML (`pip install pyyaml`), loaded with
+`safe_load`.
+
 ## Use in CI
 
 Only `PASS` exits with code 0 by default, so a pipeline stops on anything that was not fully
-verified.
+verified. Use `--fail-on unsafe` to fail only on `UNSAFE`, `--fail-on review` to also fail on
+`REVIEW`, or `--policy FILE` to let a policy decide. `--markdown FILE` (or `md` in `--formats`)
+writes a short summary for pull-request comments and job summaries.
+
+**GitHub Actions.** This repository is also an action. It installs the scanner, scans, writes the
+summary to the job page, uploads the results to code scanning and fails the job when the policy (or
+`fail-on`) says so:
 
 ```yaml
-- name: Scan models
-  run: |
-    pip install git+https://github.com/h4sht0n/modelsentry
-    modelsentry scan ./models --strict --sarif modelsentry.sarif
-
-- name: Keep the report
-  if: always()
-  uses: actions/upload-artifact@v4
-  with:
-    name: modelsentry-report
-    path: |
-      modelsentry-reports/
-      modelsentry.sarif
+permissions:
+  contents: read
+  security-events: write   # for the code-scanning upload
+jobs:
+  models:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: true
+      - uses: h4sht0n/modelsentry@main
+        with:
+          paths: models/
+          policy: modelsentry-policy.yml
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: modelsentry-reports
+          path: ${{ runner.temp }}/modelsentry-reports
 ```
 
-Use `--fail-on unsafe` to fail only on `UNSAFE`, or `--fail-on review` to also fail on `REVIEW`.
+Inputs: `paths`, `policy`, `fail-on`, `upload-sarif` (default `true`), `python-version`. Outputs:
+`verdict`, `report-dir`. While the repository is private, only workflows in repositories that can
+read it can use the action.
+
+**GitLab CI.** Include [`ci/gitlab-modelsentry.yml`](ci/gitlab-modelsentry.yml) and set
+`MODELSENTRY_PATHS` and `MODELSENTRY_POLICY`; the reports are kept as job artifacts and the summary
+is printed in the job log.
+
+**Anything else** (Jenkins, Buildkite, a shell script): run `modelsentry scan PATHS --policy FILE
+--no-progress --formats html,json,sarif,md` and use the exit code.
 
 ## Use from Python
 

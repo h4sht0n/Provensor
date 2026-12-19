@@ -266,7 +266,8 @@ def _age_days(stamp) -> int | None:
 
 def scan_remote(repo: str, rev: str, opts: Options, hub: Hub, patterns=(), download: str | None = None,
                 accept: str = "pass", base: str | None = None, budget: int = 128 << 20,
-                max_download: int = 100 << 30, keep_rejected: bool = False, sink=None) -> Scan:
+                max_download: int = 100 << 30, keep_rejected: bool = False, sink=None,
+                policy: dict | None = None) -> Scan:
     if not REPO_RE.match(repo):
         raise HubError(f"not a repository id (expected owner/name): {safe(repo, 80)}")
     t0 = time.monotonic()
@@ -341,6 +342,11 @@ def scan_remote(repo: str, rev: str, opts: Options, hub: Hub, patterns=(), downl
                     kept.append((rep._local, rep._rel))
         if staging:
             ok = bool(scan.files) and VERDICT_RANK[scan.verdict] <= ACCEPT[accept]
+            broken = []
+            if ok and policy:
+                from .policy import evaluate
+                broken = evaluate(scan, policy)["violations"]
+                ok = not broken
             if ok:
                 for local, rel in kept:
                     dest = os.path.join(download, *rel.split("/"))
@@ -349,6 +355,9 @@ def scan_remote(repo: str, rev: str, opts: Options, hub: Hub, patterns=(), downl
                 for r in scan.files:
                     r.info.pop("staged copy", None)
                 meta["download"] = f"released to {download}"
+            elif broken:
+                meta["download"] = (f"NOT released: {len(broken)} violation(s) of the policy {policy['name']}. "
+                                    "Nothing was placed in the download folder.")
             else:
                 meta["download"] = (f"NOT released: the verdict {scan.verdict} is worse than --accept {accept}. "
                                     "Nothing was placed in the download folder.")

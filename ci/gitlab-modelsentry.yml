@@ -1,0 +1,35 @@
+# GitLab CI template for modelsentry. Include it and set MODELSENTRY_PATHS (and optionally
+# MODELSENTRY_POLICY):
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/h4sht0n/modelsentry/main/ci/gitlab-modelsentry.yml
+#   variables:
+#     MODELSENTRY_PATHS: models/
+#     MODELSENTRY_POLICY: modelsentry-policy.yml
+#
+# The job fails when the policy is not met (or, without a policy, when a file is not PASS). The
+# reports are kept as artifacts; the Markdown summary is printed in the job log.
+
+modelsentry:
+  image: python:3.12-slim
+  stage: test
+  variables:
+    MODELSENTRY_PATHS: "."
+    MODELSENTRY_POLICY: ""
+    MODELSENTRY_FAIL_ON: incomplete
+    MODELSENTRY_VERSION: main
+  script:
+    - pip install --quiet "modelsentry @ git+https://github.com/h4sht0n/modelsentry@${MODELSENTRY_VERSION}" pyyaml
+    - |
+      set +e
+      args="--no-progress --no-cache --report-dir modelsentry-reports --formats html,json,pdf,sarif,md --fail-on $MODELSENTRY_FAIL_ON"
+      if [ -n "$MODELSENTRY_POLICY" ]; then args="$args --policy $MODELSENTRY_POLICY"; fi
+      modelsentry scan $MODELSENTRY_PATHS $args
+      code=$?
+      cat modelsentry-reports/scan-*.md
+      exit $code
+  artifacts:
+    when: always
+    paths:
+      - modelsentry-reports/
+    expire_in: 30 days

@@ -78,6 +78,7 @@ class Scan:
     environment: dict = field(default_factory=dict)
     report_id: str = ""
     suppression: dict = field(default_factory=dict)
+    policy: dict = field(default_factory=dict)  # the policy result, when a policy was given
 
     @property
     def verdict(self) -> str:

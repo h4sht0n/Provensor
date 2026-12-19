@@ -3,6 +3,18 @@
 ## Unreleased
 
 ### Added
+- **Policies (`--policy FILE`).** An organisation's rules in a versioned YAML or JSON file: the
+  verdict that fails, allowed and denied model formats, checks that must run completely, whether the
+  full-file pass is required, and allowed base models (matched against GGUF `general.base_model.*`
+  metadata, now also shown in reports). The policy decides the exit code (0 met, 2 not met, 1 invalid
+  policy, checked before scanning). Every report shows the result and each violation; SARIF has one
+  error per violation, so code scanning marks the file; the policy file's SHA-256 is recorded.
+  `remote --download` releases files only when the policy is met.
+- **CI integrations.** The repository is a GitHub Action (`uses: h4sht0n/modelsentry@main`): it
+  scans, writes a summary to the job page, uploads SARIF to code scanning and fails the job by policy.
+  `ci/gitlab-modelsentry.yml` is a GitLab CI template; `ci/policy-example.yml` an example policy.
+- **Markdown summary** (`--markdown FILE`, or `md` in `--formats`; `sarif` works there too) for
+  pull-request comments and job summaries. Names from scanned files are shown as inert code.
 - **Faster scans of large files.** The full-file pass now searches for embedded executables on
   several cores while the file is read and hashed in order: the cores left over once each parallel
   job has one, at most eight per file. A 1.5 GB GGUF went from 11.6 s to 4.0 s on four cores, with
