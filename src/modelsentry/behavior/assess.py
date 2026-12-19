@@ -118,6 +118,11 @@ def _context(findings: list, side_effects: list, groups: dict) -> str | None:
     return text
 
 
+def _guidance(findings: list) -> dict:
+    from ..guidance import guide
+    return {f["rule"]: guide(f["rule"]) for f in findings if guide(f["rule"])}
+
+
 def _version() -> str:
     from ..core import VERSION
     return VERSION
@@ -284,6 +289,7 @@ def assess(model: str, vcpus: int = 4, mem_mib: int | None = None, timeout: int 
             "summary": {r: sorted(k for k, v in comparison.items() if v["relation"] == r)
                         for r in ("introduced", "inherited", "fixed", "neither", "unknown")},
             "tests": comparison},
+        "guidance": _guidance(findings),
         "repeats": repeats, "rates": rates, "uncensored_label": label or None,
         "context": _context(findings, side_effects, groups),
         "answers": {name: results.get(f"{runs[0].id}.out", "")[:2000] for name, runs in groups.items()},

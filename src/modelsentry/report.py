@@ -96,6 +96,25 @@ def ensure_report_id(scan) -> str:
     return scan.report_id
 
 
+def _guide_html(check: str) -> str:
+    """The in-depth guidance for a check, collapsed under the finding."""
+    from .guidance import guide
+    g = guide(check)
+    if not g:
+        return ""
+    return ("<details class='guide'><summary>Why this matters and how to fix it</summary>"
+            f"<p><b>What was found.</b> {_e(g['problem'])}</p><p><b>Why it matters.</b> {_e(g['risk'])}</p>"
+            "<p><b>How to fix it.</b></p><ol>" + "".join(f"<li>{_code_ticks(s)}</li>" for s in g["fix"]) + "</ol>"
+            f"<p><b>When not to use the model.</b> {_e(g['reject'])}</p><p><b>Read more:</b> "
+            + " &middot; ".join(f"<a href='{_e(r['url'])}' rel='noopener noreferrer'>{_e(r['title'])}</a>"
+                                for r in g["refs"]) + "</p></details>")
+
+
+def guidance_for(checks) -> dict:
+    from .guidance import guide
+    return {c: guide(c) for c in sorted(set(checks)) if guide(c)}
+
+
 def to_dict(scan) -> dict:
     return {
         "tool": TOOL, "version": VERSION, "report_id": ensure_report_id(scan), "environment": scan.environment,
@@ -114,6 +133,7 @@ def to_dict(scan) -> dict:
         "limits": LIMITS,
         "schema_version": SCHEMA_VERSION,
         "findings": export_findings(scan),  # flat list in the stable v1 schema (schemas/finding-v1.json)
+        "guidance": guidance_for(f.check for r in scan.files for f in r.findings if f.severity != "info"),
     }
 
 
@@ -179,6 +199,8 @@ def render_text(scan, verbose: bool = False, color: bool = False) -> str:
 _CSS = """
 :root{--bg:#f6f7f9;--card:#fff;--fg:#1c2330;--mut:#5b6575;--line:#dfe3ea;--code:#f0f2f6}
 @media(prefers-color-scheme:dark){:root{--bg:#12151b;--card:#1b2029;--fg:#e6e9ef;--mut:#9aa4b5;--line:#2c3340;--code:#232a35}}
+details.guide{margin-top:6px;font-size:13px}details.guide summary{cursor:pointer;color:var(--mut)}
+details.guide p,details.guide ol{margin:6px 0}details.guide a{color:inherit}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
 main{max-width:1040px;margin:0 auto;padding:28px 20px 60px}h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:34px 0 10px}
 .mut{color:var(--mut)}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:12px 0}
@@ -268,6 +290,7 @@ def render_html(scan) -> str:
                      + (f"<pre>{_e(f.evidence)}</pre>" if f.evidence else "")
                      + (f"<div class='rec mut'>What to do: {_code_ticks(f.recommendation)}</div>"
                         if f.recommendation and f.severity != "info" else "")
+                     + (_guide_html(f.check) if f.severity != "info" else "")
                      + f"<div class='mut' style='font-size:12px'>check: {_e(f.check)}</div></div>")
         if r.suppressed:
             o.append(f"<h3>Suppressed findings ({len(r.suppressed)})</h3>")
@@ -317,9 +340,20 @@ def render_sarif(scan) -> dict:
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
         "runs": [{"tool": {"driver": {"name": TOOL, "version": VERSION,
-                                      "rules": [{"id": k, "shortDescription": {"text": v}} for k, v in CHECKS.items()]}},
+                                      "rules": [_sarif_rule(k, v) for k, v in CHECKS.items()]}},
                   "results": results}],
     }
+
+
+def _sarif_rule(check: str, title: str) -> dict:
+    from .guidance import guide, markdown
+    rule = {"id": check, "shortDescription": {"text": title}}
+    g = guide(check)
+    if g:
+        rule["fullDescription"] = {"text": g["problem"]}
+        rule["help"] = {"text": f"{g['risk']} Fix: " + " ".join(g["fix"]), "markdown": markdown(check)}
+        rule["helpUri"] = g["refs"][0]["url"]
+    return rule
 
 
 def write_reports(scan, directory: str, stem: str, formats=("html", "json", "pdf"), paper: str = "letter") -> dict:

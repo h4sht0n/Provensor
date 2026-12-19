@@ -393,7 +393,8 @@ def _finding_block(f, st, width):
     if f.recommendation and f.severity != "info":
         body.append(Paragraph('<font color="#6B7280">What to do:</font> ' + _code_ticks(f.recommendation),
                               ParagraphStyle("rec", parent=st["cell"], spaceBefore=2)))
-    body.append(Paragraph(_t(f"Check: {f.check}"), st["small"]))
+    body.append(Paragraph(_t(f"Check: {f.check}") + (" &middot; full guidance in Appendix D"
+                                                     if f.severity != "info" and _has_guide(f.check) else ""), st["small"]))
     t = Table([[_pill(f.severity.upper(), SEV_COL[f.severity], st, 0.72 * inch), body]],
               colWidths=[0.95 * inch, width - 0.95 * inch])
     t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
@@ -499,6 +500,34 @@ def _other(scan, st, width) -> list:
     return out
 
 
+def _has_guide(check: str) -> bool:
+    from .guidance import GUIDE
+    return check in GUIDE
+
+
+def _guidance(scan, st, width) -> list:
+    """Appendix D: the in-depth guidance for every check that produced a finding, once per check."""
+    from .guidance import guide
+    checks = sorted({f.check for r in scan.files for f in r.findings if f.severity != "info" and _has_guide(f.check)})
+    if not checks:
+        return []
+    out = _section("Appendix D. What each finding means and how to fix it", st, width)
+    para = ParagraphStyle("g", parent=st["body"], spaceAfter=3)
+    item = ParagraphStyle("gi", parent=st["body"], leftIndent=14, firstLineIndent=-10, spaceAfter=2)
+    for c in checks:
+        g = guide(c)
+        out.append(Paragraph(f"<b>{_t(CHECKS.get(c, c))}</b> <font color='#6B7280'>({_t(c)})</font>", para))
+        out.append(Paragraph(f"<b>What was found.</b> {_t(g['problem'])}", para))
+        out.append(Paragraph(f"<b>Why it matters.</b> {_t(g['risk'])}", para))
+        out.append(Paragraph("<b>How to fix it.</b>", para))
+        out += [Paragraph(f"{i}.&nbsp;{_code_ticks(s)}", item) for i, s in enumerate(g["fix"], 1)]
+        out.append(Paragraph(f"<b>When not to use the model.</b> {_t(g['reject'])}", para))
+        out.append(Paragraph("<b>Read more:</b> " + " &middot; ".join(
+            f'<link href="{_t(r["url"])}" color="#2563EB">{_t(r["title"])}</link>' for r in g["refs"]), para))
+        out.append(Spacer(1, 8))
+    return out
+
+
 def _appendix(st, width) -> list:
     out = [PageBreak()] + _section("Appendix A. Verdicts and exit codes", st, width)
     codes = {"PASS": "0", "INCOMPLETE": "3", "UNSUPPORTED": "3", "REVIEW": "2", "UNSAFE": "2", "ERROR": "1"}
@@ -547,6 +576,7 @@ def render_pdf(scan, path: str, paper: str = "letter") -> str:
     story += _passed(scan, st, width)
     story += _other(scan, st, width)
     story += _appendix(st, width)
+    story += _guidance(scan, st, width)
     tmp = path + ".partial"
     doc.filename = tmp
     doc.build(story, canvasmaker=_canvas_class(info))

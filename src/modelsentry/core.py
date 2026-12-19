@@ -16,7 +16,38 @@ try:
 except Exception:  # pragma: no cover - numpy is a dependency, this is only a fallback
     _np = None
 
-VERSION = "0.3.0"
+RELEASE = "0.4.0.dev0"
+
+
+def _commit() -> str:
+    """The git commit this copy runs from, read from .git without running git; "" for an installed
+    release. Lets a report say exactly which code produced it."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    git = os.path.join(root, ".git")
+    try:
+        if os.path.isfile(git):  # a worktree: "gitdir: <path>"
+            with open(git, encoding="utf-8") as fh:
+                git = os.path.join(root, fh.read().split(":", 1)[1].strip())
+        with open(os.path.join(git, "HEAD"), encoding="utf-8") as fh:
+            head = fh.read(200).strip()
+        if not head.startswith("ref:"):
+            return head[:12]
+        ref = head[4:].strip()
+        try:
+            with open(os.path.join(git, *ref.split("/")), encoding="utf-8") as fh:
+                return fh.read(200).strip()[:12]
+        except OSError:
+            with open(os.path.join(git, "packed-refs"), encoding="utf-8") as fh:
+                for line in fh:
+                    if line.rstrip().endswith(" " + ref):
+                        return line[:12]
+    except (OSError, IndexError):
+        pass
+    return ""
+
+
+COMMIT = _commit()
+VERSION = RELEASE + (f"+g{COMMIT}" if COMMIT else "")
 TOOL = "modelsentry"
 
 SEV_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}

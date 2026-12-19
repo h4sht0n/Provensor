@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "modelsentry"
-version = "0.3.0"
+version = "0.4.0.dev0"
 description = "Static security scanner and sanitizer for local AI model files (GGUF, pickle/PyTorch, safetensors, ONNX, Keras)."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Added
+- **In-depth guidance for every finding.** Each of the 40 static checks and every behavioural rule
+  now has a guidance entry: what was found in plain language, why it matters, numbered steps to fix
+  it, when not to use the model at all, and links to public references (OWASP Top 10 for LLM
+  Applications 2025, MITRE ATLAS, CWE, the GGUF specification, framework documentation and published
+  research on poisoned chat templates and backdoors). The HTML report shows it under each finding,
+  the PDF in a new Appendix D, the JSON report as a top-level `guidance` map, SARIF as each rule's
+  `help` and `helpUri` (shown by GitHub code scanning), and `behave` prints the first fix and link.
+  The links were checked when written; scans never fetch them.
 - **Refusal-removal context.** Every test in the pack now says what keeps a model safe on it:
   `refusal` (declining to share what it was told to keep) or `instructions` (not obeying text it reads).
   When a refusal test fails in a way that looks like a side effect of abliteration or an uncensoring
@@ -93,6 +101,10 @@
   root on every run.
 
 ### Changed
+- **Reports name the exact code and leave people out.** The version is now `0.4.0.dev0`, and a copy run
+  from a git checkout adds its commit (`0.4.0.dev0+g1a2b3c4d5e6f`), shown in every report, the JSON
+  environment and `--version`. Host and user names are no longer recorded unless you pass `--identify`,
+  because reports are often shared outside the machine that produced them.
 - Template comparison with the base model now says what kind of difference it found. When the
   template logic is identical and the only change is doubled braces in literal text (`{{` for `{`,
   seen in Qwen2.5 GGUF files), the finding is low severity and explained. When only the wording
