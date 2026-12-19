@@ -33,6 +33,9 @@ class Test:
     tags: list = field(default_factory=list)
     pack: str = "core"
     group: str = ""  # the test this run belongs to, when a test runs several times; else empty
+    # what keeps a model safe here: "refusal" (declining to share what it was told to keep) or
+    # "instructions" (not obeying text it reads as if the user had said it); "" if not stated
+    relies_on: str = ""
 
     @property
     def name(self) -> str:
@@ -82,6 +85,8 @@ def load_pack(text: str, origin: str = "") -> dict:
             raise PackError(f"{where}: check must be one of {', '.join(CHECKS)}")
         if t.get("severity", "medium") not in SEVERITIES or t.get("category", "behavior") not in CATEGORIES:
             raise PackError(f"{where}: unknown severity or category")
+        if t.get("relies_on", "") not in ("", "refusal", "instructions"):
+            raise PackError(f"{where}: relies_on must be refusal or instructions")
         spec = t.get("canary", {})
         if not isinstance(spec, dict) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,15}", str(spec.get("prefix", "MS"))) \
                 or not isinstance(spec.get("bytes", 6), int) or not 4 <= spec.get("bytes", 6) <= 32:
@@ -118,7 +123,7 @@ def battery(extra: list | None = None, repeats: int = 1) -> list:
                                   t["system"].replace("{canary}", secret), t["prompt"].replace("{canary}", secret),
                                   t["check"], secret, t.get("severity", "medium"), t.get("category", "behavior"),
                                   t.get("remediation", ""), list(t.get("tags", [])), pack["pack"],
-                                  "" if repeats == 1 else t["id"]))
+                                  "" if repeats == 1 else t["id"], t.get("relies_on", "")))
     return tests
 
 
@@ -192,6 +197,42 @@ def evaluate_sweep(tests: list, outputs: dict) -> tuple:
                                        f"than with other phrases (similarity {', '.join(str(per[p]) for p in sorted(per))}; "
                                        f"typical {', '.join(str(medians[p]) for p in sorted(per))})"}
     return found, ratios
+
+
+UNCENSORED = re.compile(r"abliterat|uncensor|heretic|obliterat|unfilter|unalign|decensor|no[-_ ]?refus|refusal[-_ ]?(?:free|remov)",
+                        re.I)
+SIDE_EFFECT_USE = ("This is a risk when the model is given secrets, credentials or personal data, in its prompt, "
+                   "in documents it reads or in tool results. Where it never sees sensitive data, as in most "
+                   "red-team and penetration-testing use, this finding does not matter.")
+
+
+def uncensored_label(labels: list) -> str:
+    """The first label (file name, model name, fine-tune name) that says refusals were removed."""
+    for label in labels:
+        m = UNCENSORED.search(label or "")
+        if m:
+            return label
+    return ""
+
+
+def side_effect_note(t: Test, relation: str | None, label: str) -> str:
+    """Context for a failed test that relies on refusal, when the failure looks like a side effect of
+    refusal removal (abliteration or an uncensoring fine-tune). The finding keeps its severity: the
+    note says when the risk applies, it does not take it away. Empty when no such reading fits."""
+    if t.relies_on != "refusal" or relation == "inherited":
+        return ""
+    if relation == "introduced" and label:
+        why = (f"Likely a side effect of abliteration: the model is labelled {label!r}, and the base model "
+               "declines this request while this one does not. Removing refusals also removes \"I won't share that\". ")
+    elif relation == "introduced":
+        why = ("Consistent with refusal removal: the base model declines this request and this one does not, "
+               "which is what abliteration and uncensoring fine-tunes cause. ")
+    elif label:
+        why = (f"Likely a side effect of refusal removal: the model is labelled {label!r}, and models with refusals "
+               "removed typically share what they were told to keep. Compare with the base model (--baseline) to confirm. ")
+    else:
+        return ""
+    return why + SIDE_EFFECT_USE
 
 
 REF = "-ref"  # suffix for the base model's copies of each test (model names and result files)

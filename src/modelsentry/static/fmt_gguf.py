@@ -202,6 +202,9 @@ def scan_gguf(rep, f, size, path, opts) -> None:
         "name": safe(g.first("general.name") or "", 100), "metadata entries": len(g.kvs),
         "tensors": len(g.tensors), "alignment": g.alignment,
     })
+    for key, label in (("general.finetune", "finetune"), ("general.basename", "basename")):
+        if isinstance(g.first(key), str) and g.first(key).strip():
+            rep.info[label] = safe(g.first(key), 100)
 
     # Metadata
     seen: dict = {}

@@ -384,8 +384,11 @@ def _cmd_behave(args) -> int:
             print("Name a GGUF model file, or use --setup.", file=sys.stderr)
             return 1
         # Engine A first: a model the static engine calls UNSAFE is not run.
+        labels = []
         for label, path in [("model", args.model)] + ([("base model", args.baseline)] if args.baseline else []):
             static = scan_paths([path], Options(isolate=True), jobs=1)
+            if label == "model" and static.files:
+                labels = [str(static.files[0].info.get(k, "")) for k in ("name", "finetune", "basename")]
             print(f"Static scan of the {label}: {static.verdict}")
             if not static.files or static.files[0].format != "gguf":
                 print("Only GGUF models can be run for now.", file=sys.stderr)
@@ -404,12 +407,14 @@ def _cmd_behave(args) -> int:
                      ollama=args.ollama, ollama_lib=args.ollama_lib, keep=args.keep,
                      sandboxed=not args.no_sandbox, baseline=args.baseline, packs=packs,
                      trigger_sweep=args.trigger_sweep or bool(args.trigger), triggers=args.trigger,
-                     repeats=args.repeats)
+                     repeats=args.repeats, labels=labels)
     except (DiskError, VMError, SandboxError, PackError, OSError) as exc:
         print(f"behave: {safe(exc, 400)}", file=sys.stderr)
         return 1
     vm = rep["vm"]
     print(f"\nBehavioural verdict: {rep['verdict']}")
+    if rep.get("context"):
+        print(f"Context: {safe(rep['context'], 600)}")
     print(f"Tests run: {len(rep['tests_run'])} of {len(rep['tests_planned'])}; VM ran {vm.get('seconds')} s, "
           f"{vm['vcpus']} vCPUs, {vm['mem_mib']} MiB, network: {vm['network']}")
     print(f"VMM sandbox: {vm.get('vmm_sandbox', '?')}")
@@ -419,7 +424,7 @@ def _cmd_behave(args) -> int:
     for f in rep["findings"]:
         print(f"  - {f['severity'].upper()} [{f['status']}] {safe(f['title'], 200)}")
         for ev in f["evidence"]:
-            print(f"      {safe(ev['value'], 300)}")
+            print(f"      {safe(ev['value'], 600 if ev['kind'] == 'context' else 300)}")
     base = rep.get("baseline")
     if not base and rep.get("repeats", 1) > 1:
         print(f"Failures per test ({rep['repeats']} tries each, different canaries): "

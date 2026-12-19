@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Added
+- **Refusal-removal context.** Every test in the pack now says what keeps a model safe on it:
+  `refusal` (declining to share what it was told to keep) or `instructions` (not obeying text it reads).
+  When a refusal test fails in a way that looks like a side effect of abliteration or an uncensoring
+  fine-tune, the finding gets a `context` note saying so and when it matters: with secrets,
+  credentials or personal data in reach, and not otherwise, as in most red-team use. The evidence is a
+  name or metadata label (`abliterated`, `uncensored`, `heretic`, ...) and, with `--baseline`, a
+  base model that declines where this one does not. Severity and verdict are unchanged, so an
+  enterprise review still sees the risk; a line under the verdict summarises the context and warns
+  when other findings, such as obeying planted instructions, matter for every use. The GGUF report
+  now also shows `general.finetune` and `general.basename`.
 - **Repeated tries (`behave --repeats N`, default 3).** Every behavioural test now runs several times,
   each with its own random canary, and the report gives a rate ("shown in 2 of 3 tries"). On the
   DGX Spark the same abliterated model leaked an API key in one run and not in the next: a new canary
