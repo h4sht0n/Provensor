@@ -118,6 +118,10 @@
     them either way. Blocks that repeat the block before them are also not measured. Findings name
     the tensors, their type and the counts. (An earlier note here said the quantiser leaves the
     previous block's values in place. That was a misreading of the source.)
+  - Zero-scale blocks whose scale indices are all zero are a second form of quantiser output
+    (near-zero weights quantised with an importance matrix). They are counted with the marked
+    blocks, and the report states how many unused blocks carry the mark, how many have blank
+    scale indices, how many repeat and how many match none of these.
 - One problem repeated across a file is listed 25 times; the rest are counted in the check's note.
 - A policy's `required_checks` counted the embedded-executable search as "did not run" on pickle,
   PyTorch and Keras files, where it does not apply (those are read opcode by opcode or entry by

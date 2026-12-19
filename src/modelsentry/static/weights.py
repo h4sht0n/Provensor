@@ -100,6 +100,23 @@ def quantiser_mark(arr, ttype: int):
     return None
 
 
+# Where the K-quant types keep their per-group scale indices.
+SCALE_INDEX = {10: (0, 16), 11: (96, 108), 12: (4, 16), 13: (4, 16)}
+
+
+def blank_scales(arr, ttype: int):
+    """Blocks whose scale indices are all zero while values are present. None when the type has no such form.
+
+    llama.cpp writes this when it quantises with an importance matrix and a block's weights are close to
+    exactly zero (below 1e-15): make_qp_quants in ggml-quants.c then stores every scale index as zero, and
+    the values found in the first pass stay in place. Like the mark, this form is easy to forge.
+    """
+    span = SCALE_INDEX.get(ttype)
+    if span is None:
+        return None
+    return ~arr[:, span[0] : span[1]].any(axis=1)
+
+
 def scan_weights(rep, f, g, skip: bool = False) -> None:
     rep.declare("gguf.weights")
     if np is None:
@@ -110,7 +127,7 @@ def scan_weights(rep, f, g, skip: bool = False) -> None:
         return
     sample = bytearray()  # bytes of unused blocks that normal quantiser output does not explain
     side = bytearray()  # free bytes that are explained (repeats, quantiser output); searched, not measured
-    blocks = repeats = marked = 0
+    blocks = repeats = marked = blank = 0
     per_tensor: list = []
     skipped: set = set()
     work = sum(t.nbytes for t in g.tensors if t.ttype in LAYOUTS and t.nbytes and t.abs + t.nbytes <= g.size)
@@ -130,7 +147,7 @@ def scan_weights(rep, f, g, skip: bool = False) -> None:
         left = t.nbytes
         step = (CHUNK // bb) * bb
         last = None  # the last block of the previous piece, for the comparison across pieces
-        t_blocks = t_repeats = t_marked = 0
+        t_blocks = t_repeats = t_marked = t_blank = 0
         t_sample = bytearray()
         while left > 0:
             raw = f.read(min(step, left))
@@ -159,6 +176,9 @@ def scan_weights(rep, f, g, skip: bool = False) -> None:
                     mark = quantiser_mark(odd_rows, t.ttype)
                     if mark is not None:
                         t_marked += int(mark.sum())
+                    empty = blank_scales(odd_rows, t.ttype)
+                    if empty is not None:
+                        t_blank += int((empty & ~mark).sum() if mark is not None else empty.sum())
                     if len(t_sample) < SAMPLE_CAP:
                         t_sample += odd_rows[:, span[0] : span[1]].tobytes()[: SAMPLE_CAP - len(t_sample)]
             last = arr[-1].copy()
@@ -166,29 +186,32 @@ def scan_weights(rep, f, g, skip: bool = False) -> None:
             blocks += t_blocks
             repeats += t_repeats
             t_odd = t_blocks - t_repeats
-            if t_odd and t_marked >= MARK_SHARE * t_odd:
+            if t_odd and t_marked + t_blank >= MARK_SHARE * t_odd:
                 # Quantiser output for weights too small for a 16-bit scale: still searched, not measured.
-                marked += t_odd
+                marked += t_marked
+                blank += t_blank
                 side += t_sample[: max(0, SIDE_CAP - len(side))]
                 t_explained = t_repeats + t_odd
             else:
                 sample += t_sample[: max(0, SAMPLE_CAP - len(sample))]
                 t_explained = t_repeats
-            per_tensor.append((t_blocks - t_explained, t_blocks, t_marked, t.name, t.ttype, t.nbytes // bb))
+            per_tensor.append((t_blocks - t_explained, t_blocks, t_marked, t_blank, t.name, t.ttype, t.nbytes // bb))
     rep.info["unused weight blocks holding bytes"] = blocks
     if skipped:
         names = ", ".join(f"{t} ({TYPE_FAMILY.get(t, 'IQ family' if t < 34 else 'newer type')})" for t in sorted(skipped))
         rep.partial("gguf.weights", f"block types {names} are not analysed")
     if not blocks:
         return
-    odd = blocks - repeats - marked
+    odd = sum(r[0] for r in per_tensor)
     rep.info["unused weight blocks that repeat the block before them"] = repeats
     rep.info["unused weight blocks that carry the quantiser's mark"] = marked
+    rep.info["unused weight blocks with blank scale indices"] = blank
+    rep.info["unused weight blocks that the quantiser does not explain"] = odd
     per_tensor.sort(reverse=True)
 
     def listing(rows) -> str:
         out = "; ".join(f"{safe(name, 80)} ({TYPE_NAMES.get(tt, tt)}): {n:,} of {total:,} blocks, {m:,} with the "
-                        "quantiser's mark" for _, n, m, name, tt, total in rows[:5])
+                        f"quantiser's mark, {z:,} with blank scale indices" for _, n, m, z, name, tt, total in rows[:5])
         return out + (f"; and {len(rows) - 5} more tensor(s)" if len(rows) > 5 else "")
 
     where = listing(per_tensor)
@@ -211,10 +234,12 @@ def scan_weights(rep, f, g, skip: bool = False) -> None:
                 "This threshold has not been calibrated on a large set of real models.")
     if not labels and not text:
         rep.add("gguf.weights", "info", "Leftover bytes in unused weight blocks",
-                f"{blocks:,} block(s) with a zero scale hold bytes. {marked:,} of them carry the mark that llama.cpp's "
-                "quantiser leaves when a block's weights are too small for its 16-bit scale, which is common in "
-                f"rarely used expert layers; {repeats:,} repeat the block before them. No executable or text was "
-                f"found in any of them. {where}. `sanitize --scrub-weights` clears them.")
+                f"{blocks:,} block(s) with a zero scale hold bytes. llama.cpp's quantiser writes such blocks when "
+                "a block's weights are too small for its 16-bit scale, which is common in rarely used expert layers. "
+                f"{marked:,} carry the mark it leaves (the largest scale index at the top of its range), {blank:,} "
+                f"have blank scale indices as it writes for near-zero weights with an importance matrix, {repeats:,} "
+                f"repeat the block before them and {odd:,} match none of these. No executable or text was found in "
+                f"any of them. {where}. `sanitize --scrub-weights` clears them.")
 
 
 def scrub_chunk(raw: bytes, lay) -> tuple:
